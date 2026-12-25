@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# A release, from a tag `vX.Y.Z` on a commit of main. The checks do not run again: the commit passed main's run of
+# ci.yml. `candidate` waits for that run and checks the versions (scripts/release-check.sh). Then `approve` waits for a
+# maintainer – the environment `release`, the only one with reviewers. After it `crates` publishes on crates.io. The
+# environment `crates-io` is what crates.io's trusted publishing names, together with this file; it admits only tags
+# `v*` and asks nobody. Only this workflow may publish: ci.yml has no `id-token`. Actions are pinned by commit, with the
+# version as a comment.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  # What the tag would release: a commit of main whose run of ci.yml passed, with the tag's version everywhere. Waits
+  # for main's run when the commit and the tag were pushed together. Only reads.
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: The tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::$GITHUB_REF_NAME is not on main: release a commit of main"; exit 1; }
+      - name: The checkout is this release
+        run: scripts/release-check.sh "${GITHUB_REF_NAME#v}"
+      - name: Main's run of ci.yml passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for _ in $(seq 1 90); do
+            # The commit's newest run on main: its conclusion, else its status; nothing if there is none (yet).
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&branch=main" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")][0] | .conclusion // .status // ""') || state=
+            case "$state" in
+              success) echo "main's run of $GITHUB_SHA passed"; exit 0 ;;
+              failure|cancelled|timed_out|startup_failure|action_required|stale|skipped|neutral)
+                echo "::error::main's run of $GITHUB_SHA ended with $state: release a commit that passed"; exit 1 ;;
+            esac
+            echo "waiting for main's run of $GITHUB_SHA (${state:-none yet})"
+            sleep 60
+          done
+          echo "::error::no finished run of ci.yml for $GITHUB_SHA: push the commit to main and let its run pass first"; exit 1
+
+  # The one approval of a release, before anything is published. The environment `release` has the maintainers as
+  # required reviewers.
+  approve:
+    needs: candidate
+    runs-on: ubuntu-latest
+    environment: release
+    permissions: {}
+    steps:
+      - run: echo "$GITHUB_REF_NAME goes to crates.io"
+
+  # Every crate but verkodo-wasm to crates.io, in the order they depend on each other, by trusted publishing (a
+  # short-lived token for this workflow, release.yml, and the environment `crates-io`, no stored secret – the trusted
+  # publisher of every crate names both). A crate's first version is published by hand – trusted publishing can only be
+  # set up for a crate that exists. Versions already on crates.io are skipped, so the job can run again.
+  crates:
+    needs: approve
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust toolchain from rust-toolchain.toml (with the WebAssembly target)
+        run: rustup toolchain install
+      # verkodo-web carries the web editor (crates/verkodo-web/web), so it is built first.
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+        with:
+          package_json_file: web/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Web app with its WebAssembly module
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm wasm
+          pnpm build
+      - uses: rust-lang/crates-io-auth-action@c6f97d42243bad5fab37ca0427f495c86d5b1a18 # v1.0.5
+        id: auth
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          # The web editor in crates/verkodo-web/web is built, not committed: cargo counts it as a change, so
+          # verkodo-web is published with --allow-dirty – once nothing tracked has changed.
+          git diff --quiet HEAD || { echo "::error::tracked files changed during the build"; exit 1; }
+          version="${GITHUB_REF_NAME#v}"
+          for crate in syntax core lean render sdk api lsp web ""; do
+            name="verkodo${crate:+-$crate}"
+            if curl -fsS -A "verkodo release (https://github.com/verkodo/verkodo)" \
+                 "https://crates.io/api/v1/crates/$name/$version" >/dev/null 2>&1; then
+              echo "$name $version is on crates.io already"; continue
+            fi
+            dirty=""
+            [ "$name" = verkodo-web ] && dirty="--allow-dirty"
+            cargo publish --locked $dirty -p "$name"
+          done

@@ -58,7 +58,7 @@ Next: OPEN.
 - Claims need a source; unverified statements are marked **OPEN**.
 - No externally loaded fonts or scripts in anything web-based.
 - Dependencies at least 14 days old: ranges in `Cargo.toml`, exact in `Cargo.lock` and `package.json`
-  (CONTRIBUTING.md); every crate but `verkodo-wasm` goes to crates.io from a tag `v*`; Rust edition 2024, the toolchain in
+  (CONTRIBUTING.md); every crate but `verkodo-wasm` goes to crates.io from a tag `v*` (`release.yml`); Rust edition 2024, the toolchain in
   `rust-toolchain.toml`; TypeScript 6 until Svelte supports 7, Node 26, pnpm.
 - After changing the API: `cargo run -q -- openapi > api/openapi.json` and `pnpm --dir web api`.
 

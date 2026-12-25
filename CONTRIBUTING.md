@@ -25,5 +25,8 @@ scripts/check-age.py                                                  # after ch
   programs building them in resolve them with their own dependencies); the exact versions in `Cargo.lock`, and in
   `package.json` exact (no `^`) – each the newest that is at least 14 days old: `scripts/check-age.py` for Cargo,
   `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for a security advisory may be younger.
-- **Releases:** the version in the workspace's `Cargo.toml`, then a tag `v<version>` on `main`: CI publishes every
-  crate but `verkodo-wasm` to crates.io (job `crates`, approved by the maintainer).
+- **Releases:** the version everywhere (`scripts/release-check.sh <version>` lists what is missing) in one commit on
+  `main`; once its CI run passed, a tag `v<version>`. The tag starts `release.yml`: it checks the commit, waits for a
+  maintainer's approval (environment `release`), then publishes every crate but `verkodo-wasm` to crates.io. A new crate
+  is published by hand the first time; then its trusted publisher is set up (`verkodo/verkodo`, workflow `release.yml`,
+  environment `crates-io`) and the team added (`cargo owner --add github:verkodo:core <crate>`).
