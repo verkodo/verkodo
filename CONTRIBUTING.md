@@ -25,8 +25,10 @@ scripts/check-age.py                                                  # after ch
   programs building them in resolve them with their own dependencies); the exact versions in `Cargo.lock`, and in
   `package.json` exact (no `^`) – each the newest that is at least 14 days old: `scripts/check-age.py` for Cargo,
   `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for a security advisory may be younger.
-- **Releases:** the version everywhere (`scripts/release-check.sh <version>` lists what is missing) in one commit on
-  `main`; once its CI run passed, a tag `v<version>`. The tag starts `release.yml`: it checks the commit, waits for a
-  maintainer's approval (environment `release`), then publishes every crate but `verkodo-wasm` to crates.io. A new crate
-  is published by hand the first time; then its trusted publisher is set up (`verkodo/verkodo`, workflow `release.yml`,
-  environment `crates-io`) and the team added (`cargo owner --add github:verkodo:core <crate>`).
+- **Changelog:** what users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the same commit.
+- **Releases:** the version everywhere and `[Unreleased]` in the changelog renamed to `[X.Y.Z] – YYYY-MM-DD`
+  (`scripts/release-check.sh X.Y.Z` lists what is missing) in one commit on `main`; once its CI run passed, a tag
+  `vX.Y.Z`. The tag starts `release.yml`: it checks the commit, waits for a maintainer's approval (environment
+  `release`), publishes every crate but `verkodo-wasm` to crates.io and makes the release on GitHub from the changelog.
+  A new crate needs its placeholder `0.0.0`, the team `core` and trusted publishing before the tag
+  ([falkoss/starterpack, docs/setup.md](https://github.com/falkoss/starterpack/blob/main/docs/setup.md#a-new-crate)).
