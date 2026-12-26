@@ -2,16 +2,16 @@
 # The site at verkodo.dev: docs/ built with Jekyll as GitHub Pages builds it (remote
 # theme Just the Docs), and the web editor below /editor/ – static, verkodo as WebAssembly, no Lean (`pnpm
 # build:pages`). Published with GitHub Actions on every change on main; on a pull request only built. Like
-# falkoss/starterpack's pages-jekyll.yml, with the editor added. Actions are pinned by commit, with the version as a
+# falkoss/starterpack's pages-jekyll.yml – with the page "Changelog" from CHANGELOG.md –, and the editor added. Actions are pinned by commit, with the version as a
 # comment.
 name: Pages
 
 on:
   push:
     branches: [main]
-    paths: ["docs/**", "web/**", "crates/**", "examples/**", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/pages.yml"]
+    paths: ["docs/**", "CHANGELOG.md", "web/**", "crates/**", "examples/**", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/pages.yml"]
   pull_request:
-    paths: ["docs/**", "web/**", "crates/**", "examples/**", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/pages.yml"]
+    paths: ["docs/**", "CHANGELOG.md", "web/**", "crates/**", "examples/**", "Cargo.lock", "rust-toolchain.toml", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -30,6 +30,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The page "Changelog" from CHANGELOG.md
+        run: |
+          page=docs/changelog.md
+          [ ! -e "$page" ] || { echo "::error file=$page::the changelog is kept in CHANGELOG.md alone"; exit 1; }
+          { printf -- '---\ntitle: Changelog\nnav_order: 90\n---\n\n{%% raw %%}\n'; cat CHANGELOG.md; printf '\n{%% endraw %%}\n'; } > "$page"
       - if: github.event_name != 'pull_request'
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/jekyll-build-pages@44a6e6beabd48582f863aeeb6cb2151cc1716697 # v1.0.13
@@ -39,10 +44,10 @@ jobs:
       - name: Rust toolchain from rust-toolchain.toml (with the WebAssembly target)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: web/package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: pnpm
