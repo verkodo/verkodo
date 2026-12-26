@@ -69,7 +69,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Every commit is signed off under the
 ## Licence
 
 [AGPL-3.0-or-later](LICENSES/AGPL-3.0-or-later.txt), an SPDX header in every source file ([REUSE](https://reuse.software)). The
-examples are under [CC BY 4.0](LICENSES/CC-BY-4.0.txt), the copies of the brand's artwork under
+documentation's text and the examples are under [CC BY 4.0](LICENSES/CC-BY-4.0.txt), the API's description
+(`api/openapi.json`) is under [MIT](LICENSES/MIT.txt), the copies of the brand's artwork under
 [CC BY-ND 4.0](LICENSES/CC-BY-ND-4.0.txt); the brand (name, logo, marks)
 itself is not covered by any licence.
 

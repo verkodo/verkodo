@@ -28,7 +28,8 @@ use verkodo_service::knowledge::{self, ReportData, Severity};
 #[openapi(
     info(
         title = "verkodo",
-        description = "The open API of verkodo: truth code – mathematics and law written formally, checked by machine."
+        description = "The open API of verkodo: truth code – mathematics and law written formally, checked by machine.",
+        license(name = "MIT", identifier = "MIT")
     ),
     paths(lean_info, prove),
     components(schemas(Problem, LeanInfo, ProveRequest, SourceText, ProveResult, DiagnosticView))

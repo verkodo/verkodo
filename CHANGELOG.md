@@ -13,3 +13,5 @@ here; the commits between their tags say what changed.
 - **The crate `verkodo-sdk` is now `verkodo-service`:** the same code under the name every falkOSS project uses for the
   layer of commands and queries. Programs that build it in change the dependency in `Cargo.toml` and `verkodo_sdk::` to
   `verkodo_service::`; nothing else changes – the command line, the language server and the API stay as they are.
+- **Licences:** the documentation's text is under CC BY 4.0 and the API's description (`api/openapi.json`) under MIT, so
+  that text can move and every client may generate code from it. The software stays under AGPL-3.0-or-later.
