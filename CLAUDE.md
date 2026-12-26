@@ -26,7 +26,7 @@ Next: OPEN.
 | `crates/verkodo-render` | one content, each format a feature: `html` (pages with nested hover cards and Lean's verdict), `typst` (a path as a document for PDF: links and an appendix instead of hover), `markdown` (hover in editors); LaTeX planned |
 | `crates/verkodo-lsp` | the language server: LSP over stdio with lsp-server, the protocol's types as JSON; Lean on save in a thread |
 | `crates/verkodo-wasm` | verkodo in the browser for the web editor: core and renderer compiled to WebAssembly, JSON through a buffer, no wasm-bindgen; the only crate that may use `unsafe` – for `#[unsafe(no_mangle)]` on its exports |
-| `crates/verkodo-sdk` | the SDK: every command and query (reading files, Lean, rendering, formatting, hover: `knowledge`); the **only** layer the interfaces – and IDEs – use |
+| `crates/verkodo-service` | the service layer: every command and query (reading files, Lean, rendering, formatting, hover: `knowledge`); the **only** layer the interfaces – and IDEs – use |
 | `crates/verkodo-api` | HTTP/JSON with axum, described in OpenAPI by utoipa: `GET /api/v1/lean`, `POST /api/v1/prove` (Lean for the web editor when `serve --lean <dir>`) |
 | `crates/verkodo-web` | the web editor, built by `pnpm build` into `crates/verkodo-web/web` (ignored by git, part of the crate) and served around the API: CSP with a nonce per page |
 | `crates/verkodo` | the command line: `check`, `graph`, `prove`, `render`, `pdf`, `fmt`, `eval`, `translations`, `lsp`, `serve`, `openapi` |
@@ -41,8 +41,8 @@ Next: OPEN.
 
 - **Everything included:** one edition, every feature free; no paid tiers, licence keys or unlocks.
 - **No telemetry.** Only connections that are technically needed or that users start themselves.
-- **One SDK, many interfaces:** CLI, LSP and API go through `verkodo-sdk`; the web app and IDEs only through the
-  API, which is also the licence boundary for apps under other licences.
+- **One service layer, many interfaces:** CLI, LSP and API go through `verkodo-service`; the web app and IDEs
+  only through the API, which is also the licence boundary for apps under other licences.
 
 ## Licences
 

@@ -22,7 +22,7 @@ verkodo-core = { path = "crates/verkodo-core", version = "0.6.1" }
 verkodo-lean = { path = "crates/verkodo-lean", version = "0.6.1" }
 verkodo-lsp = { path = "crates/verkodo-lsp", version = "0.6.1" }
 verkodo-render = { path = "crates/verkodo-render", version = "0.6.1" }
-verkodo-sdk = { path = "crates/verkodo-sdk", version = "0.6.1" }
+verkodo-service = { path = "crates/verkodo-service", version = "0.6.1" }
 verkodo-syntax = { path = "crates/verkodo-syntax", version = "0.6.1" }
 verkodo-web = { path = "crates/verkodo-web", version = "0.6.1" }
 anyhow = "1.0.104"

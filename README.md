@@ -14,7 +14,7 @@ The documentation is at [verkodo.dev](https://verkodo.dev/), the web editor at [
 
 | Path | What |
 |---|---|
-| [crates/](crates/) | the Rust core: `verkodo-syntax` (the language), `-core` (the knowledge graph), `-lean` (the bridge to Lean 4), `-render` (HTML, Typst, Markdown – each a feature), `-sdk` (every command and query – what the command line, the language server, the API and IDEs build on), `-lsp` (the language server), `-api` (HTTP/JSON), `-web` (the web editor, built in), `verkodo` (the command line) |
+| [crates/](crates/) | the Rust core: `verkodo-syntax` (the language), `-core` (the knowledge graph), `-lean` (the bridge to Lean 4), `-render` (HTML, Typst, Markdown – each a feature), `-service` (every command and query – what the command line, the language server, the API and IDEs build on), `-lsp` (the language server), `-api` (HTTP/JSON), `-web` (the web editor, built in), `verkodo` (the command line) |
 | [examples/](examples/) | a slice of Analysis I, a simplified § 19 UStG and the income tax scale of § 32a EStG (not legal or tax advice) |
 | [lean/](lean/) | the Lean project the generated files are checked in |
 | [web/](web/) | the web app – an editor for `.vk` files that checks in the browser (WebAssembly), embedded into the binary |

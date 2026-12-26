@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The open API of verkodo: HTTP and JSON under `/api/v1`, described in OpenAPI (`api/openapi.json`) – Lean for the
-//! web editor, which `verkodo-web` serves around it. Like every interface, it works through `verkodo-sdk` only. It listens on the device itself; OPEN: authentication and TLS before it listens anywhere else.
+//! web editor, which `verkodo-web` serves around it. Like every interface, it works through `verkodo-service` only. It listens on the device itself; OPEN: authentication and TLS before it listens anywhere else.
 
 use std::{
     net::SocketAddr,
@@ -21,7 +21,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
-use verkodo_sdk::knowledge::{self, ReportData, Severity};
+use verkodo_service::knowledge::{self, ReportData, Severity};
 
 /// The description of the API in OpenAPI.
 #[derive(Debug, OpenApi)]

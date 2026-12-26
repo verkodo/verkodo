@@ -7,7 +7,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Parser, Subcommand};
 
-use verkodo_sdk::knowledge::{self, Diagnostic, Report, Severity, Status};
+use verkodo_service::knowledge::{self, Diagnostic, Report, Severity, Status};
 
 /// Truth code – mathematics and law written formally, checked by machine.
 #[derive(Debug, Parser)]

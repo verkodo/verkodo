@@ -4,7 +4,7 @@
 //! outline of each file. On saving, Lean checks the workspace in the background (if there is a Lean project); its
 //! verdict and what it says about Lean and Mathlib names come in when it is done.
 //!
-//! Everything goes through `verkodo-sdk`. The few types of the protocol it needs are written out here as JSON.
+//! Everything goes through `verkodo-service`. The few types of the protocol it needs are written out here as JSON.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
-use verkodo_sdk::knowledge::{self, Analysis, Diagnostic, Found, Report, Severity, Sources, SymKind};
+use verkodo_service::knowledge::{self, Analysis, Diagnostic, Found, Report, Severity, Sources, SymKind};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 

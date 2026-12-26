@@ -893,7 +893,7 @@ dependencies = [
  "tokio",
  "verkodo-api",
  "verkodo-lsp",
- "verkodo-sdk",
+ "verkodo-service",
  "verkodo-web",
 ]
 
@@ -908,7 +908,7 @@ dependencies = [
  "tokio",
  "tower",
  "utoipa",
- "verkodo-sdk",
+ "verkodo-service",
 ]
 
 [[package]]
@@ -937,7 +937,7 @@ dependencies = [
  "crossbeam-channel",
  "lsp-server",
  "serde_json",
- "verkodo-sdk",
+ "verkodo-service",
 ]
 
 [[package]]
@@ -949,7 +949,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "verkodo-sdk"
+name = "verkodo-service"
 version = "0.6.1"
 dependencies = [
  "verkodo-core",

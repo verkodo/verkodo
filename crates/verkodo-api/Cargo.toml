@@ -12,7 +12,7 @@ keywords = ["verkodo","api","openapi","web-editor"]
 categories = ["web-programming::http-server"]
 
 [dependencies]
-verkodo-sdk.workspace = true
+verkodo-service.workspace = true
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true

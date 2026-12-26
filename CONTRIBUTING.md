@@ -19,8 +19,8 @@ scripts/check-age.py                                                  # after ch
 
 ## Rules
 
-- **One SDK, many interfaces:** the command line, the language server and the API work through `verkodo-sdk` only;
-  the web editor uses the API and verkodo-wasm.
+- **One service layer, many interfaces:** the command line, the language server and the API work through
+  `verkodo-service` only; the web editor uses the API and verkodo-wasm.
 - **Dependencies:** in `Cargo.toml` the lowest version a crate needs (a range: the crates are on crates.io, and
   programs building them in resolve them with their own dependencies); the exact versions in `Cargo.lock`, and in
   `package.json` exact (no `^`) – each the newest that is at least 14 days old: `scripts/check-age.py` for Cargo,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! A set of parsed source files. Reading them from disk is I/O and happens in `verkodo-sdk`.
+//! A set of parsed source files. Reading them from disk is I/O and happens in `verkodo-service`.
 
 use verkodo_syntax::ast::File;
 use verkodo_syntax::{Diagnostic, Severity, SourceFile, parse};
