@@ -4,60 +4,79 @@
 //! outline of each file. On saving, Lean checks the workspace in the background (if there is a Lean project); its
 //! verdict and what it says about Lean and Mathlib names come in when it is done.
 //!
-//! Everything goes through `verkodo-service`. The few types of the protocol it needs are written out here as JSON.
+//! Everything goes through `verkodo-service`. The few types of the protocol it needs are written out here as JSON; `rpc`
+//! holds the messages and how they are read and written.
+
+mod rpc;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lsp_server::{Connection, Message, Notification, Request, Response};
 use serde_json::{Value, json};
 use verkodo_service::knowledge::{self, Analysis, Diagnostic, Found, Report, Severity, Sources, SymKind};
+
+pub use rpc::Connection;
+use rpc::{Failure, Id, Message, Outgoing};
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// Runs the server on stdin and stdout until the client ends it.
 pub fn stdio() -> Result<(), Error> {
-    let (connection, io) = Connection::stdio();
-    run(&connection)?;
-    drop(connection);
-    io.join()?;
-    Ok(())
+    run(Connection::stdio())
 }
 
-/// Runs the server on a connection until the client ends it.
-pub fn run(connection: &Connection) -> Result<(), Error> {
-    let (id, params) = connection.initialize_start()?;
-    let server = Server::new(&params, connection.sender.clone());
-    connection.initialize_finish(
-        id,
-        json!({
-            "capabilities": {
-                "positionEncoding": "utf-16",
-                "textDocumentSync": { "openClose": true, "change": 1, "save": { "includeText": false } },
-                "hoverProvider": true,
-                "definitionProvider": true,
-                "documentSymbolProvider": true,
-                "documentFormattingProvider": true
-            },
-            "serverInfo": { "name": "verkodo", "version": env!("CARGO_PKG_VERSION") }
-        }),
-    )?;
-    server.check();
-    for message in &connection.receiver {
-        match message {
-            Message::Request(req) => {
-                if connection.handle_shutdown(&req)? {
-                    return Ok(());
-                }
-                let response = server.request(&req);
-                connection.sender.send(Message::Response(response))?;
+/// Runs the server on a connection until the client ends it: with `shutdown` and `exit`, or by closing its side. An
+/// error if it breaks off, or says `exit` without `shutdown`.
+pub fn run(connection: Connection) -> Result<(), Error> {
+    let outgoing = &connection.outgoing;
+    let respond = |id: Id, result| outgoing.send(&Message::Response { id: Some(id), result });
+    let mut server: Option<Server> = None;
+    let mut shut_down = false;
+    for message in &connection.incoming {
+        match (message, &server) {
+            (Message::Request { id, .. }, _) if shut_down => {
+                respond(id, Err(Failure::new(rpc::INVALID_REQUEST, "the server is shut down")))?;
             }
-            Message::Notification(n) => server.notification(&n),
-            Message::Response(_) => {}
+            (Message::Request { id, method, params }, None) if method == "initialize" => {
+                server = Some(Server::new(&params, outgoing.clone()));
+                respond(id, Ok(capabilities()))?;
+            }
+            (Message::Request { id, method, .. }, None) => {
+                let why = format!("expected initialize, got {method}");
+                respond(id, Err(Failure::new(rpc::SERVER_NOT_INITIALIZED, why)))?;
+            }
+            (Message::Request { id, method, .. }, Some(_)) if method == "shutdown" => {
+                shut_down = true;
+                respond(id, Ok(Value::Null))?;
+            }
+            (Message::Request { id, method, params }, Some(server)) => respond(id, server.request(&method, &params))?,
+            (Message::Notification { method, .. }, _) if method == "exit" => {
+                connection.end()?;
+                return if shut_down { Ok(()) } else { Err("the client said exit without shutdown".into()) };
+            }
+            (Message::Notification { method, params }, Some(server)) if !shut_down => {
+                server.notification(&method, &params);
+            }
+            (Message::Notification { .. } | Message::Response { .. }, _) => {}
         }
     }
-    Ok(())
+    Ok(connection.end()?)
+}
+
+/// What the server can do: the answer to `initialize`.
+fn capabilities() -> Value {
+    json!({
+        "capabilities": {
+            "positionEncoding": "utf-16",
+            "textDocumentSync": { "openClose": true, "change": 1, "save": { "includeText": false } },
+            "hoverProvider": true,
+            "definitionProvider": true,
+            "documentSymbolProvider": true,
+            "documentFormattingProvider": true
+        },
+        "serverInfo": { "name": "verkodo", "version": env!("CARGO_PKG_VERSION") }
+    })
 }
 
 /// What the server knows; shared with the thread that runs Lean.
@@ -89,7 +108,7 @@ struct Server {
     /// The Lean project that checks on save, if any.
     lean: Option<PathBuf>,
     state: Arc<Mutex<State>>,
-    sender: crossbeam_channel::Sender<Message>,
+    outgoing: Outgoing,
 }
 
 impl Server {
@@ -97,7 +116,7 @@ impl Server {
     /// `lean/` in the workspace if it has a lakefile; `false` for none), `style` (`"delimiters"` or `"indentation"`:
     /// how formatting writes files; without it, formatting only turns tabs into spaces), `width` (the widest a line of
     /// text may be; longer texts are broken into lines).
-    fn new(params: &Value, sender: crossbeam_channel::Sender<Message>) -> Self {
+    fn new(params: &Value, outgoing: Outgoing) -> Self {
         let mut roots: Vec<PathBuf> = params["workspaceFolders"]
             .as_array()
             .into_iter()
@@ -134,7 +153,7 @@ impl Server {
             proving: false,
             published: HashSet::new(),
         };
-        Server { roots, lang, style, width, lean, state: Arc::new(Mutex::new(state)), sender }
+        Server { roots, lang, style, width, lean, state: Arc::new(Mutex::new(state)), outgoing }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -221,17 +240,17 @@ impl Server {
     }
 
     fn notify(&self, method: &str, params: Value) {
-        let _ = self.sender.send(Message::Notification(Notification::new(method.to_string(), params)));
+        let _ = self.outgoing.send(&Message::Notification { method: method.into(), params });
     }
 
     fn log(&self, message: &str) {
         self.notify("window/logMessage", json!({ "type": 2, "message": message }));
     }
 
-    fn notification(&self, n: &Notification) {
-        let p = &n.params;
+    fn notification(&self, method: &str, p: &Value) {
         let path = p["textDocument"]["uri"].as_str().and_then(uri_to_path);
-        match (n.method.as_str(), path) {
+        match (method, path) {
+            ("initialized", _) => self.check(),
             ("textDocument/didOpen", Some(path)) => {
                 let text = p["textDocument"]["text"].as_str().unwrap_or_default().to_string();
                 self.lock().open.insert(path, text);
@@ -258,19 +277,16 @@ impl Server {
         }
     }
 
-    fn request(&self, req: &Request) -> Response {
-        let result = match req.method.as_str() {
-            "textDocument/hover" => self.hover(&req.params),
-            "textDocument/definition" => self.definition(&req.params),
-            "textDocument/documentSymbol" => self.symbols(&req.params),
-            "textDocument/formatting" => match self.format(&req.params) {
-                Ok(edits) => edits,
-                // RequestFailed: the editor shows why.
-                Err(why) => return Response::new_err(req.id.clone(), -32803, why),
-            },
-            _ => return Response::new_err(req.id.clone(), -32601, format!("unknown method {}", req.method)),
-        };
-        Response::new_ok(req.id.clone(), result)
+    fn request(&self, method: &str, params: &Value) -> Result<Value, Failure> {
+        match method {
+            "textDocument/hover" => Ok(self.hover(params)),
+            "textDocument/definition" => Ok(self.definition(params)),
+            "textDocument/documentSymbol" => Ok(self.symbols(params)),
+            // RequestFailed: the editor shows why.
+            "textDocument/formatting" => self.format(params).map_err(|why| Failure::new(rpc::REQUEST_FAILED, why)),
+            "initialize" => Err(Failure::new(rpc::INVALID_REQUEST, "initialize was asked before")),
+            _ => Err(Failure::new(rpc::METHOD_NOT_FOUND, format!("unknown method {method}"))),
+        }
     }
 
     /// The file and byte offset a `TextDocumentPositionParams` points at, with what is there.

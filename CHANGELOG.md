@@ -13,6 +13,10 @@ here; the commits between their tags say what changed.
 - **The command line reads its arguments with `kernoid-runtime`** instead of clap: the same commands, options, defaults
   and exit codes; help and error messages are worded and laid out differently. An argument that is not expected is
   counted in the error, not repeated.
+- **The language server speaks its protocol with code of its own** instead of lsp-server. For editors nothing changes but:
+  a message that is not valid JSON is answered with an error instead of ending the server, `exit` without `shutdown`
+  ends it with exit code 1 (as the protocol asks), and `exit` no longer waits for a run of Lean. Programs that build in
+  `verkodo-lsp`: `run` takes the crate's own `Connection`, made with `Connection::new(input, output)`.
 - **The crate `verkodo-sdk` is now `verkodo-service`:** the same code under the name every falkOSS project uses for the
   layer of commands and queries. Programs that build it in change the dependency in `Cargo.toml` and `verkodo_sdk::` to
   `verkodo_service::`; nothing else changes – the command line, the language server and the API stay as they are.

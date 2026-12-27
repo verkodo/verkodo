@@ -2,7 +2,7 @@
 //! The server against a client in memory: diagnostics, hover, definition, outline.
 
 use super::*;
-use lsp_server::RequestId;
+use std::time::Duration;
 
 const SOURCE: &str = "module m\n\
 concept c {\n  label en \"C\"\n  params lean \"(x : ℝ)\"\n  variant p { label en \"positive\" lean \"0 < x\" }\n}\n\
@@ -11,35 +11,48 @@ path w { step c step t step missing }\n";
 
 struct Client {
     conn: Connection,
-    next: i32,
+    next: i64,
 }
 
 impl Client {
-    fn request(&mut self, method: &str, params: Value) -> Value {
+    /// A client and the server it talks to, over two pipes.
+    fn start() -> (Self, std::thread::JoinHandle<Result<(), Error>>) {
+        let (server_in, client_out) = std::io::pipe().unwrap();
+        let (client_in, server_out) = std::io::pipe().unwrap();
+        let server = std::thread::spawn(move || run(Connection::new(server_in, server_out)));
+        (Client { conn: Connection::new(client_in, client_out), next: 0 }, server)
+    }
+
+    /// The answer to a request.
+    fn ask(&mut self, method: &str, params: Value) -> Result<Value, Failure> {
         self.next += 1;
-        let id = RequestId::from(self.next);
-        self.conn.sender.send(Request::new(id.clone(), method.into(), params).into()).unwrap();
+        let id = Id::Number(self.next);
+        self.conn.outgoing.send(&Message::Request { id: id.clone(), method: method.into(), params }).unwrap();
         loop {
-            match self.conn.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
-                Message::Response(r) if r.id == id => return r.response_result.unwrap(),
+            match self.conn.incoming.recv_timeout(Duration::from_secs(10)).unwrap() {
+                Message::Response { id: answered, result } if answered.as_ref() == Some(&id) => return result,
                 _ => {}
             }
         }
     }
 
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.ask(method, params).unwrap()
+    }
+
     fn notify(&self, method: &str, params: Value) {
-        self.conn.sender.send(Notification::new(method.into(), params).into()).unwrap();
+        self.conn.outgoing.send(&Message::Notification { method: method.into(), params }).unwrap();
     }
 
     /// The next diagnostics published for `uri`.
     fn diagnostics(&self, uri: &str) -> Vec<Value> {
         loop {
-            if let Message::Notification(n) =
-                self.conn.receiver.recv_timeout(std::time::Duration::from_secs(10)).unwrap()
-                && n.method == "textDocument/publishDiagnostics"
-                && n.params["uri"] == uri
+            if let Message::Notification { method, params } =
+                self.conn.incoming.recv_timeout(Duration::from_secs(10)).unwrap()
+                && method == "textDocument/publishDiagnostics"
+                && params["uri"] == uri
             {
-                return n.params["diagnostics"].as_array().unwrap().clone();
+                return params["diagnostics"].as_array().unwrap().clone();
             }
         }
     }
@@ -55,9 +68,7 @@ fn pos(word: &str, nth: usize, shift: usize) -> Value {
 
 #[test]
 fn diagnostics_hover_definition_and_outline() {
-    let (server, conn) = Connection::memory();
-    let thread = std::thread::spawn(move || run(&server).unwrap());
-    let mut client = Client { conn, next: 0 };
+    let (mut client, server) = Client::start();
     // No workspace folder: only the open file counts. No Lean.
     let init = client
         .request("initialize", json!({ "capabilities": {}, "initializationOptions": { "lang": "en", "lean": false } }));
@@ -123,7 +134,7 @@ fn diagnostics_hover_definition_and_outline() {
 
     client.request("shutdown", Value::Null);
     client.notify("exit", Value::Null);
-    thread.join().unwrap();
+    server.join().unwrap().unwrap();
 }
 
 #[test]
@@ -138,9 +149,7 @@ fn positions_and_uris() {
 
 #[test]
 fn formats_in_the_way_of_writing_asked_for() {
-    let (server, conn) = Connection::memory();
-    let thread = std::thread::spawn(move || run(&server).unwrap());
-    let mut client = Client { conn, next: 0 };
+    let (mut client, server) = Client::start();
     let options = json!({ "lang": "en", "lean": false, "style": "indentation" });
     client.request("initialize", json!({ "capabilities": {}, "initializationOptions": options }));
     client.notify("initialized", json!({}));
@@ -155,18 +164,61 @@ fn formats_in_the_way_of_writing_asked_for() {
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri, "version": 2 }, "contentChanges": [{ "text": "module m\nconcept c {" }] }),
     );
-    let id = client.next;
-    client.next += 1;
-    client.conn.sender.send(Request::new(id.into(), "textDocument/formatting".into(), format).into()).unwrap();
-    let answer = loop {
-        if let Message::Response(r) = client.conn.receiver.recv().unwrap()
-            && r.id == id.into()
-        {
-            break r;
-        }
-    };
-    assert!(answer.response_result.unwrap_err().message.contains("has errors"));
+    let refused = client.ask("textDocument/formatting", format).unwrap_err();
+    assert_eq!(refused.code, rpc::REQUEST_FAILED);
+    assert!(refused.message.contains("has errors"));
     client.request("shutdown", Value::Null);
     client.notify("exit", Value::Null);
-    thread.join().unwrap();
+    server.join().unwrap().unwrap();
+}
+
+#[test]
+fn follows_the_life_cycle_of_the_protocol() {
+    let (mut client, server) = Client::start();
+    // Before `initialize`: requests are refused, notifications dropped.
+    client.notify("textDocument/didOpen", json!({}));
+    assert_eq!(client.ask("textDocument/hover", json!({})).unwrap_err().code, rpc::SERVER_NOT_INITIALIZED);
+    client.request("initialize", json!({ "capabilities": {}, "initializationOptions": { "lean": false } }));
+    client.notify("initialized", json!({}));
+    assert_eq!(client.ask("initialize", json!({})).unwrap_err().code, rpc::INVALID_REQUEST);
+    assert_eq!(client.ask("workspace/symbol", json!({})).unwrap_err().code, rpc::METHOD_NOT_FOUND);
+    client.notify("$/setTrace", json!({ "value": "off" }));
+    // After `shutdown` only `exit`.
+    assert_eq!(client.request("shutdown", Value::Null), Value::Null);
+    assert_eq!(client.ask("textDocument/hover", json!({})).unwrap_err().code, rpc::INVALID_REQUEST);
+    client.notify("exit", Value::Null);
+    server.join().unwrap().unwrap();
+}
+
+/// What the server says to `input`, and how it ends.
+fn session(input: &str) -> (Vec<Message>, Result<(), String>) {
+    let (client_in, server_out) = std::io::pipe().unwrap();
+    let end = run(Connection::new(std::io::Cursor::new(input.to_owned()), server_out)).map_err(|e| e.to_string());
+    let client = Connection::new(client_in, std::io::sink());
+    (client.incoming.iter().collect(), end)
+}
+
+#[test]
+fn ends_with_the_connection() {
+    let framed = |body: &str| format!("Content-Length: {}\r\n\r\n{body}", body.len());
+    let initialize =
+        framed(r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"initializationOptions":{"lean":false}}}"#);
+    let exit = framed(r#"{"jsonrpc":"2.0","method":"exit"}"#);
+    let shutdown = framed(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#);
+
+    // The client goes away.
+    let (said, end) = session(&initialize);
+    assert!(matches!(&said[..], [Message::Response { id: Some(Id::Text(id)), result: Ok(_) }] if id == "a"));
+    assert_eq!(end, Ok(()));
+    assert_eq!(session(&format!("{initialize}{shutdown}")).1, Ok(()));
+    assert_eq!(session(""), (vec![], Ok(())));
+    // `exit` ends the server at once, and is an error without `shutdown`.
+    assert_eq!(session(&format!("{initialize}{shutdown}{exit}no header")).1, Ok(()));
+    assert!(session(&format!("{initialize}{exit}")).1.is_err());
+    assert!(session(&exit).1.is_err());
+    // A message that is not JSON is answered, and the next one read; a broken header ends the server.
+    let (said, end) = session(&format!("{}{initialize}{shutdown}Content-Length: x\r\n\r\n", framed("{")));
+    assert!(matches!(&said[0], Message::Response { id: None, result: Err(e) } if e.code == rpc::PARSE_ERROR));
+    assert_eq!(said.len(), 3);
+    assert!(end.unwrap_err().contains("malformed header"));
 }

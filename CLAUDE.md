@@ -24,7 +24,7 @@ Next: OPEN.
 | `crates/verkodo-core` | the domain, no I/O: stable ids, knowledge graph, references (also inside Lean formulas), types of the legal profile, checks of paths, versions, translations, exact evaluation of norms |
 | `crates/verkodo-lean` | export to Lean 4, checked by `names.lean` through `lake env lean --run`; Lean's messages and resolved names back onto the `.vk` source |
 | `crates/verkodo-render` | one content, each format a feature: `html` (pages with nested hover cards and Lean's verdict), `typst` (a path as a document for PDF: links and an appendix instead of hover), `markdown` (hover in editors); LaTeX planned |
-| `crates/verkodo-lsp` | the language server: LSP over stdio with lsp-server, the protocol's types as JSON; Lean on save in a thread |
+| `crates/verkodo-lsp` | the language server: LSP over stdio, JSON-RPC of its own (`rpc.rs`), the protocol's types as JSON; Lean on save in a thread |
 | `crates/verkodo-wasm` | verkodo in the browser for the web editor: core and renderer compiled to WebAssembly, JSON through a buffer, no wasm-bindgen; the only crate that may use `unsafe` – for `#[unsafe(no_mangle)]` on its exports |
 | `crates/verkodo-service` | the service layer: every command and query (reading files, Lean, rendering, formatting, hover: `knowledge`); the **only** layer the interfaces – and IDEs – use |
 | `crates/verkodo-api` | HTTP/JSON with axum, described in OpenAPI by utoipa: `GET /api/v1/lean`, `POST /api/v1/prove` (Lean for the web editor when `serve --lean <dir>`) |
