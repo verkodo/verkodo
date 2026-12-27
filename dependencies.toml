@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Why verkodo takes something from outside the falkOSS stack – each direct dependency with its reason. The rule is
+# "Own code first" (`own-code`) in falkoss/starterpack, docs/practices.md; its bin/check-project finds what is missing here
+# and what is no longer used.
+
+[cargo]
+axum = "routing and extractors over hyper: the HTTP server, beyond 2000 lines"
+getrandom = "random bytes from the operating system for the nonce of each page: security rests on them"
+http-body-util = "only the tests read a body with it; axum brings it along anyway"
+rust-embed = "OPEN: embeds the web editor; a building block of kernoid 0.12 is to replace it"
+serde = "what the ecosystem has agreed on for serialisation"
+serde_json = "JSON for serde, for input that is not trusted"
+tokio = "the asynchronous runtime the ecosystem has agreed on"
+tower = "only the tests call the router with it; axum brings it along anyway"
+utoipa = "OpenAPI from the code, beyond 2000 lines"
+
+[npm]
+"@codemirror/commands" = "the editor of the web app: CodeMirror 6, widely used and far beyond 2000 lines; its commands"
+"@codemirror/language" = "CodeMirror 6: how it knows a language"
+"@codemirror/lint" = "CodeMirror 6: diagnostics in the text"
+"@codemirror/state" = "CodeMirror 6: the text and what is selected"
+"@codemirror/view" = "CodeMirror 6: what is seen of it"
+"@lezer/highlight" = "CodeMirror's highlighting, which its themes are written in"
+"@sveltejs/vite-plugin-svelte" = "Svelte's own part for Vite"
+"@types/node" = "the types of Node for the build of the web app and the VS Code extension; only for the build"
+"@types/vscode" = "the types of VS Code's interface, from Microsoft; only for the build"
+"@vscode/vsce" = "packs the extension as VS Code's marketplace asks, from Microsoft; only for the build"
+esbuild = "bundles the VS Code extension into one file; only for the build"
+openapi-fetch = "OPEN: a client over the types of openapi-typescript; a building block of kernoid 0.12 is to replace it"
+openapi-typescript = "types from api/openapi.json, beyond 2000 lines; only for the build"
+svelte = "the framework of the web app"
+svelte-check = "the type check of Svelte's components; only for the build"
+typescript = "the language of the web app and the extension; only for the build"
+vite = "the web app's build and development server; only for the build"
+vscode-languageclient = "VS Code's side of the language server protocol, from Microsoft"
+vscode-oniguruma = "the regular expressions of VS Code's grammars, from Microsoft; only for the test of the grammar"
+vscode-textmate = "reads the grammar as VS Code does, from Microsoft; only for its test"

@@ -24,7 +24,9 @@ scripts/check-age.py                                                  # after ch
 - **Dependencies:** in `Cargo.toml` the lowest version a crate needs (a range: the crates are on crates.io, and
   programs building them in resolve them with their own dependencies); the exact versions in `Cargo.lock`, and in
   `package.json` exact (no `^`) – each the newest that is at least 14 days old: `scripts/check-age.py` for Cargo,
-  `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for a security advisory may be younger.
+  `minimumReleaseAge` in `web/pnpm-workspace.yaml` for pnpm; a fix for a security advisory and the crates of kernoid
+  may be younger. What comes from outside the falkOSS stack stands in `dependencies.toml` with its reason: own code and
+  kernoid's crates come first.
 - **Changelog:** what users notice goes into `CHANGELOG.md` under `[Unreleased]`, in the same commit.
 - **Releases:** the version everywhere and `[Unreleased]` in the changelog renamed to `[X.Y.Z] – YYYY-MM-DD`
   (`scripts/release-check.sh X.Y.Z` lists what is missing) in one commit on `main`; once its CI run passed, a tag
