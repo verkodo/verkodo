@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Arguments, a tab, and what they are read as, or `exit` and the code (kernoid_runtime::cli::differences).
+	exit 2
+help	exit 0
+help check	exit 0
+help nothing	exit 2
+--help	exit 0
+-h	exit 0
+--version	exit 0
+-V	exit 0
+-Vh	exit 0
+check --help	exit 0
+check -h	exit 0
+check -V	exit 2
+check --version	exit 2
+chek a	exit 2
+check	exit 2
+check a.vk	Cli { command: Check { input: Input { paths: ["a.vk"] } } }
+check a.vk b dir/c.vk	Cli { command: Check { input: Input { paths: ["a.vk", "b", "dir/c.vk"] } } }
+check -- -a.vk	Cli { command: Check { input: Input { paths: ["-a.vk"] } } }
+check -a.vk	exit 2
+check -	Cli { command: Check { input: Input { paths: ["-"] } } }
+check ''	exit 2
+check --nothing a	exit 2
+check a --lang en	exit 2
+graph a	Cli { command: Graph { input: Input { paths: ["a"] }, lang: "de" } }
+graph a --lang en	Cli { command: Graph { input: Input { paths: ["a"] }, lang: "en" } }
+graph --lang=en a b	Cli { command: Graph { input: Input { paths: ["a", "b"] }, lang: "en" } }
+graph --lang a	exit 2
+graph a --lang	exit 2
+graph a --lang=	Cli { command: Graph { input: Input { paths: ["a"] }, lang: "" } }
+graph a --lang ''	Cli { command: Graph { input: Input { paths: ["a"] }, lang: "" } }
+graph a --lang --x	exit 2
+graph a --lang en --lang de	exit 2
+prove a	Cli { command: Prove { input: Input { paths: ["a"] }, lean: Lean { dir: "lean" } } }
+prove a --lean other	Cli { command: Prove { input: Input { paths: ["a"] }, lean: Lean { dir: "other" } } }
+prove a --lean=	exit 2
+prove --lean x	exit 2
+render a	Cli { command: Render { input: Input { paths: ["a"] }, out: "out", lang: "de", title: "verkodo", prove: false, lean: Lean { dir: "lean" } } }
+render a -o site	Cli { command: Render { input: Input { paths: ["a"] }, out: "site", lang: "de", title: "verkodo", prove: false, lean: Lean { dir: "lean" } } }
+render a -osite	Cli { command: Render { input: Input { paths: ["a"] }, out: "site", lang: "de", title: "verkodo", prove: false, lean: Lean { dir: "lean" } } }
+render a -o=site	Cli { command: Render { input: Input { paths: ["a"] }, out: "site", lang: "de", title: "verkodo", prove: false, lean: Lean { dir: "lean" } } }
+render a --out site --lang en --title T --prove --lean l	Cli { command: Render { input: Input { paths: ["a"] }, out: "site", lang: "en", title: "T", prove: true, lean: Lean { dir: "l" } } }
+render a --prove --prove	exit 2
+render a --prove=true	exit 2
+render a --prove true	Cli { command: Render { input: Input { paths: ["a", "true"] }, out: "out", lang: "de", title: "verkodo", prove: true, lean: Lean { dir: "lean" } } }
+render a -o x --out y	exit 2
+render a -x	exit 2
+pdf a	Cli { command: Pdf { input: Input { paths: ["a"] }, path: None, out: "out", lang: "de", prove: false, lean: Lean { dir: "lean" }, typst: "typst", fonts: None } }
+pdf a --path p -o o --lang en --prove --lean l --typst t --fonts f	Cli { command: Pdf { input: Input { paths: ["a"] }, path: Some("p"), out: "o", lang: "en", prove: true, lean: Lean { dir: "l" }, typst: "t", fonts: Some("f") } }
+pdf a --path	exit 2
+pdf a --fonts=f --typst=	Cli { command: Pdf { input: Input { paths: ["a"] }, path: None, out: "out", lang: "de", prove: false, lean: Lean { dir: "lean" }, typst: "", fonts: Some("f") } }
+eval a	exit 2
+eval a --norm n	Cli { command: Eval { input: Input { paths: ["a"] }, norm: "n", set: [], cases: None, json: false } }
+eval --norm n a b	Cli { command: Eval { input: Input { paths: ["a", "b"] }, norm: "n", set: [], cases: None, json: false } }
+eval a --norm n --set x=1 --set=y=2 --set z	Cli { command: Eval { input: Input { paths: ["a"] }, norm: "n", set: ["x=1", "y=2", "z"], cases: None, json: false } }
+eval a --norm n --set x=1 y=2	Cli { command: Eval { input: Input { paths: ["a", "y=2"] }, norm: "n", set: ["x=1"], cases: None, json: false } }
+eval a --norm n --cases c.jsonl --json	Cli { command: Eval { input: Input { paths: ["a"] }, norm: "n", set: [], cases: Some("c.jsonl"), json: true } }
+eval a --norm n --json --json	exit 2
+eval a --norm n --set -1	exit 2
+eval a --norm n --set=x=-1	Cli { command: Eval { input: Input { paths: ["a"] }, norm: "n", set: ["x=-1"], cases: None, json: false } }
+translations a	Cli { command: Translations { input: Input { paths: ["a"] }, missing: false } }
+translations a --missing	Cli { command: Translations { input: Input { paths: ["a"] }, missing: true } }
+translations	exit 2
+fmt a	Cli { command: Fmt { input: Input { paths: ["a"] }, style: None, width: None, check: false } }
+fmt a --style delimiters --width 100 --check	Cli { command: Fmt { input: Input { paths: ["a"] }, style: Some("delimiters"), width: Some(100), check: true } }
+fmt a --width x	exit 2
+fmt a --width -1	exit 2
+fmt a --width=+5	Cli { command: Fmt { input: Input { paths: ["a"] }, style: None, width: Some(5), check: false } }
+fmt a --width 18446744073709551616	exit 2
+fmt a --style other	Cli { command: Fmt { input: Input { paths: ["a"] }, style: Some("other"), width: None, check: false } }
+lsp	Cli { command: Lsp }
+lsp a	exit 2
+lsp --stdio	exit 2
+serve	Cli { command: Serve { port: 8080, lean: None } }
+serve --port 0	Cli { command: Serve { port: 0, lean: None } }
+serve --port 65535 --lean l	Cli { command: Serve { port: 65535, lean: Some("l") } }
+serve --port 65536	exit 2
+serve --port=-1	exit 2
+serve --port ''	exit 2
+serve --port 80 --port 81	exit 2
+serve 80	exit 2
+openapi	Cli { command: Openapi }
+openapi a	exit 2
+openapi --help	exit 0

@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+(program)
+check
+  <paths> required repeated
+graph
+  <paths> required repeated
+  --lang default=de
+prove
+  <paths> required repeated
+  --lean default=lean
+render
+  <paths> required repeated
+  --out -o default=out
+  --lang default=de
+  --title default=verkodo
+  --prove switch
+  --lean default=lean
+pdf
+  <paths> required repeated
+  --path
+  --out -o default=out
+  --lang default=de
+  --prove switch
+  --lean default=lean
+  --typst default=typst
+  --fonts
+eval
+  <paths> required repeated
+  --norm required
+  --set repeated
+  --cases
+  --json switch
+translations
+  <paths> required repeated
+  --missing switch
+fmt
+  <paths> required repeated
+  --style
+  --width
+  --check switch
+lsp
+serve
+  --port default=8080
+  --lean
+openapi

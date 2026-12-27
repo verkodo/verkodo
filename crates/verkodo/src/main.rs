@@ -5,159 +5,163 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Args, Parser, Subcommand};
+use kernoid_runtime::error::{Error, Result};
+use kernoid_runtime::{bail, commands, format_err};
 
 use verkodo_service::knowledge::{self, Diagnostic, Report, Severity, Status};
 
-/// Truth code – mathematics and law written formally, checked by machine.
-#[derive(Debug, Parser)]
-#[command(name = "verkodo", version)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
+commands! {
+    /// Truth code – mathematics and law written formally, checked by machine.
+    struct Cli {
+        #[arg(command)]
+        command: Command,
+    }
 }
 
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Parses, resolves and checks `.vk` files.
-    Check {
-        #[command(flatten)]
-        input: Input,
-    },
-    /// Prints every declaration and what it refers to.
-    Graph {
-        #[command(flatten)]
-        input: Input,
-        /// The language of the labels.
-        #[arg(long, default_value = "de")]
-        lang: String,
-    },
-    /// Exports to Lean 4 and lets Lean check definitions, bridges and proofs.
-    Prove {
-        #[command(flatten)]
-        input: Input,
-        #[command(flatten)]
-        lean: Lean,
-    },
-    /// Writes a site to read in – a home page, one article per module, one page per path, search and nested hover.
-    Render {
-        #[command(flatten)]
-        input: Input,
-        /// Where the pages go.
-        #[arg(short, long, default_value = "out")]
-        out: PathBuf,
-        /// The language of the pages.
-        #[arg(long, default_value = "de")]
-        lang: String,
-        /// The name of the site, e.g. of the repository of the knowledge.
-        #[arg(long, default_value = "verkodo")]
-        title: String,
-        /// Lets Lean check first and shows its verdict on the pages.
-        #[arg(long)]
-        prove: bool,
-        #[command(flatten)]
-        lean: Lean,
-    },
-    /// Writes paths as PDF through Typst – every term a link to its step or to the appendix.
-    Pdf {
-        #[command(flatten)]
-        input: Input,
-        /// Only this path (its id, or its name within the module); otherwise every path.
-        #[arg(long)]
-        path: Option<String>,
-        /// Where the Typst documents and PDFs go.
-        #[arg(short, long, default_value = "out")]
-        out: PathBuf,
-        /// The language of the documents.
-        #[arg(long, default_value = "de")]
-        lang: String,
-        /// Lets Lean check first and shows its verdict, and what Lean says about Lean and Mathlib names.
-        #[arg(long)]
-        prove: bool,
-        #[command(flatten)]
-        lean: Lean,
-        /// The Typst command.
-        #[arg(long, default_value = "typst")]
-        typst: String,
-        /// A directory with the IBM Plex fonts; without it the fonts Typst brings along.
-        #[arg(long)]
-        fonts: Option<PathBuf>,
-    },
-    /// Evaluates a norm for given inputs and prints every member with its value – exactly, as fractions.
-    Eval {
-        #[command(flatten)]
-        input: Input,
-        /// The norm, by its id (`de.ustg.p19.small_business`).
-        #[arg(long)]
-        norm: String,
-        /// An input as `name=value` (repeatable): `true`, `40000`, `2026-02-28`, a value of an enumeration by name,
-        /// records and lists as JSON.
-        #[arg(long = "set", value_name = "NAME=VALUE")]
-        set: Vec<String>,
-        /// Many cases at once: a file with one JSON object of inputs per line (values as strings or JSON); prints one
-        /// JSON object of results per line.
-        #[arg(long)]
-        cases: Option<PathBuf>,
-        /// Prints one JSON object (name → value) instead of lines.
-        #[arg(long)]
-        json: bool,
-    },
-    /// How far each language of the translation files is: texts translated of those written, and which are missing.
-    Translations {
-        #[command(flatten)]
-        input: Input,
-        /// Also lists every missing text.
-        #[arg(long)]
-        missing: bool,
-    },
-    /// Writes `.vk` files in one way of writing – with delimiters or by indentation – and tabs as spaces. Files with
-    /// errors are left as they are.
-    Fmt {
-        #[command(flatten)]
-        input: Input,
-        /// `delimiters` ({ … }, "…", ```) or `indentation`; without it, only tabs become spaces.
-        #[arg(long)]
-        style: Option<String>,
-        /// The widest a line of text may be: longer labels, texts, criteria and sources are broken into lines (Lean
-        /// code and expressions never). Needs `--style`.
-        #[arg(long)]
-        width: Option<usize>,
-        /// Changes nothing; names the files that would change and fails if there are any.
-        #[arg(long)]
-        check: bool,
-    },
-    /// The language server (LSP over stdin and stdout) for editors: diagnostics, hover, go-to-definition, outline.
-    Lsp,
-    /// The API and the web app on this device.
-    Serve {
-        /// The port on 127.0.0.1.
-        #[arg(long, default_value_t = 8080)]
-        port: u16,
-        /// Lets the web editor have its files checked by Lean in this Lean project. Lean runs the code it is given:
-        /// switch it on only where whoever can reach the server may run code on this device.
-        #[arg(long)]
-        lean: Option<PathBuf>,
-    },
-    /// Prints the API's description in OpenAPI – what api/openapi.json holds.
-    Openapi,
+commands! {
+    enum Command {
+        /// Parses, resolves and checks `.vk` files.
+        Check {
+            #[arg(flatten)]
+            input: Input,
+        },
+        /// Prints every declaration and what it refers to.
+        Graph {
+            #[arg(flatten)]
+            input: Input,
+            /// The language of the labels.
+            #[arg(long, default = "de")]
+            lang: String,
+        },
+        /// Exports to Lean 4 and lets Lean check definitions, bridges and proofs.
+        Prove {
+            #[arg(flatten)]
+            input: Input,
+            #[arg(flatten)]
+            lean: Lean,
+        },
+        /// Writes a site to read in – a home page, one article per module, one page per path, search and nested hover.
+        Render {
+            #[arg(flatten)]
+            input: Input,
+            /// Where the pages go.
+            #[arg(long, short = 'o', default = "out")]
+            out: PathBuf,
+            /// The language of the pages.
+            #[arg(long, default = "de")]
+            lang: String,
+            /// The name of the site, e.g. of the repository of the knowledge.
+            #[arg(long, default = "verkodo")]
+            title: String,
+            /// Lets Lean check first and shows its verdict on the pages.
+            #[arg(long)]
+            prove: bool,
+            #[arg(flatten)]
+            lean: Lean,
+        },
+        /// Writes paths as PDF through Typst – every term a link to its step or to the appendix.
+        Pdf {
+            #[arg(flatten)]
+            input: Input,
+            /// Only this path (its id, or its name within the module); otherwise every path.
+            #[arg(long)]
+            path: Option<String>,
+            /// Where the Typst documents and PDFs go.
+            #[arg(long, short = 'o', default = "out")]
+            out: PathBuf,
+            /// The language of the documents.
+            #[arg(long, default = "de")]
+            lang: String,
+            /// Lets Lean check first and shows its verdict, and what Lean says about Lean and Mathlib names.
+            #[arg(long)]
+            prove: bool,
+            #[arg(flatten)]
+            lean: Lean,
+            /// The Typst command.
+            #[arg(long, default = "typst")]
+            typst: String,
+            /// A directory with the IBM Plex fonts; without it the fonts Typst brings along.
+            #[arg(long)]
+            fonts: Option<PathBuf>,
+        },
+        /// Evaluates a norm for given inputs and prints every member with its value – exactly, as fractions.
+        Eval {
+            #[arg(flatten)]
+            input: Input,
+            /// The norm, by its id (`de.ustg.p19.small_business`).
+            #[arg(long)]
+            norm: String,
+            /// An input as `name=value` (repeatable): `true`, `40000`, `2026-02-28`, a value of an enumeration by name,
+            /// records and lists as JSON.
+            #[arg(long = "set")]
+            set: Vec<String>,
+            /// Many cases at once: a file with one JSON object of inputs per line (values as strings or JSON); prints one
+            /// JSON object of results per line.
+            #[arg(long)]
+            cases: Option<PathBuf>,
+            /// Prints one JSON object (name → value) instead of lines.
+            #[arg(long)]
+            json: bool,
+        },
+        /// How far each language of the translation files is: texts translated of those written, and which are missing.
+        Translations {
+            #[arg(flatten)]
+            input: Input,
+            /// Also lists every missing text.
+            #[arg(long)]
+            missing: bool,
+        },
+        /// Writes `.vk` files in one way of writing – with delimiters or by indentation – and tabs as spaces. Files with
+        /// errors are left as they are.
+        Fmt {
+            #[arg(flatten)]
+            input: Input,
+            /// `delimiters` ({ … }, "…", ```) or `indentation`; without it, only tabs become spaces.
+            #[arg(long)]
+            style: Option<String>,
+            /// The widest a line of text may be: longer labels, texts, criteria and sources are broken into lines (Lean
+            /// code and expressions never). Needs `--style`.
+            #[arg(long)]
+            width: Option<usize>,
+            /// Changes nothing; names the files that would change and fails if there are any.
+            #[arg(long)]
+            check: bool,
+        },
+        /// The language server (LSP over stdin and stdout) for editors: diagnostics, hover, go-to-definition, outline.
+        Lsp,
+        /// The API and the web app on this device.
+        Serve {
+            /// The port on 127.0.0.1.
+            #[arg(long, default = "8080")]
+            port: u16,
+            /// Lets the web editor have its files checked by Lean in this Lean project. Lean runs the code it is given:
+            /// switch it on only where whoever can reach the server may run code on this device.
+            #[arg(long)]
+            lean: Option<PathBuf>,
+        },
+        /// Prints the API's description in OpenAPI – what api/openapi.json holds.
+        Openapi,
+    }
 }
 
-#[derive(Debug, Args)]
-struct Input {
-    /// `.vk` files, or directories to search for them.
-    #[arg(required = true)]
-    paths: Vec<PathBuf>,
+commands! {
+    struct Input {
+        /// `.vk` files, or directories to search for them.
+        #[arg(required)]
+        paths: Vec<PathBuf>,
+    }
 }
 
-#[derive(Debug, Args)]
-struct Lean {
-    /// The Lean project (lakefile with Mathlib); the generated files go to its `generated/`.
-    #[arg(long = "lean", default_value = "lean")]
-    dir: PathBuf,
+commands! {
+    struct Lean {
+        /// The Lean project (lakefile with Mathlib); the generated files go to its `generated/`.
+        #[arg(long = "lean", default = "lean")]
+        dir: PathBuf,
+    }
 }
 
-fn main() -> anyhow::Result<ExitCode> {
-    match Cli::parse().command {
+fn main() -> Result<ExitCode> {
+    match kernoid_runtime::cli::parse::<Cli>("verkodo", env!("CARGO_PKG_VERSION")).command {
         Command::Check { input } => knowledge_command(&input.paths, None, |_, _, _| Ok(())),
         Command::Graph { input, lang } => knowledge_command(&input.paths, None, |sources, analysis, _| {
             print!("{}", analysis.graph(sources, &lang));
@@ -180,7 +184,7 @@ fn main() -> anyhow::Result<ExitCode> {
             knowledge_command(&input.paths, lean_dir, |sources, analysis, report| {
                 let paths = knowledge::select_paths(analysis, path.as_deref());
                 if paths.is_empty() {
-                    anyhow::bail!("no path {}", path.as_deref().map(|p| format!("`{p}`")).unwrap_or_default());
+                    bail!("no path {}", path.as_deref().map(|p| format!("`{p}`")).unwrap_or_default());
                 }
                 for file in knowledge::pdf(sources, analysis, report, &paths, &out, &lang, &typst)? {
                     eprintln!("wrote {}", file.display());
@@ -208,8 +212,7 @@ fn main() -> anyhow::Result<ExitCode> {
         Command::Eval { input, norm, set, cases, json } => {
             knowledge_command(&input.paths, None, |sources, analysis, _| {
                 let run = |inputs: &std::collections::HashMap<String, String>| {
-                    knowledge::evaluate(sources, analysis, &norm, inputs)
-                        .ok_or_else(|| anyhow::anyhow!("no norm `{norm}`"))
+                    knowledge::evaluate(sources, analysis, &norm, inputs).ok_or_else(|| format_err!("no norm `{norm}`"))
                 };
                 let as_json = |values: &[(String, String, bool)]| {
                     serde_json::Value::Object(
@@ -229,7 +232,7 @@ fn main() -> anyhow::Result<ExitCode> {
                 }
                 let mut inputs = std::collections::HashMap::new();
                 for kv in &set {
-                    let (k, v) = kv.split_once('=').ok_or_else(|| anyhow::anyhow!("`{kv}`: write name=value"))?;
+                    let (k, v) = kv.split_once('=').ok_or_else(|| format_err!("`{kv}`: write name=value"))?;
                     inputs.insert(k.trim().to_string(), v.trim().to_string());
                 }
                 let values = run(&inputs)?;
@@ -244,7 +247,7 @@ fn main() -> anyhow::Result<ExitCode> {
             })
         }
         Command::Lsp => {
-            verkodo_lsp::stdio().map_err(|e| anyhow::anyhow!(e))?;
+            verkodo_lsp::stdio().map_err(Error::msg)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Serve { port, lean } => {
@@ -264,12 +267,12 @@ fn main() -> anyhow::Result<ExitCode> {
 }
 
 /// `verkodo fmt`: every `.vk` file of the paths in the way of writing asked for.
-fn fmt(paths: &[PathBuf], style: Option<&str>, width: Option<usize>, check: bool) -> anyhow::Result<ExitCode> {
+fn fmt(paths: &[PathBuf], style: Option<&str>, width: Option<usize>, check: bool) -> Result<ExitCode> {
     let style = match style {
         None => None,
         Some("delimiters") => Some(knowledge::Style::Delimiters),
         Some("indentation") => Some(knowledge::Style::Indentation),
-        Some(other) => anyhow::bail!("no way of writing `{other}` – `delimiters` or `indentation`"),
+        Some(other) => bail!("no way of writing `{other}` – `delimiters` or `indentation`"),
     };
     let sources = knowledge::load(paths)?;
     let mut changed = 0;
@@ -304,8 +307,8 @@ fn fmt(paths: &[PathBuf], style: Option<&str>, width: Option<usize>, check: bool
 fn knowledge_command(
     paths: &[PathBuf],
     lean_dir: Option<&Path>,
-    then: impl FnOnce(&knowledge::Sources, &knowledge::Analysis, Option<&Report>) -> anyhow::Result<()>,
-) -> anyhow::Result<ExitCode> {
+    then: impl FnOnce(&knowledge::Sources, &knowledge::Analysis, Option<&Report>) -> Result<()>,
+) -> Result<ExitCode> {
     let sources = knowledge::load(paths)?;
     let analysis = knowledge::analyze(&sources);
     let mut diags: Vec<Diagnostic> = sources.diags.iter().chain(&analysis.diags).cloned().collect();
@@ -347,4 +350,21 @@ fn summary(r: &Report) {
         count(|s| *s == Status::Open),
         count(|s| matches!(s, Status::Failed(_)))
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+
+    /// Every command, option and default is there and read as it was written down; the cases are what verkodo 0.6.1,
+    /// built with clap, read.
+    #[test]
+    fn reads_its_arguments() {
+        let differences = kernoid_runtime::cli::differences::<Cli>(
+            "verkodo",
+            include_str!("testdata/outline.txt"),
+            include_str!("testdata/cases.txt"),
+        );
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
 }

@@ -10,6 +10,9 @@ here; the commits between their tags say what changed.
 
 ### Changed
 
+- **The command line reads its arguments with `kernoid-runtime`** instead of clap: the same commands, options, defaults
+  and exit codes; help and error messages are worded and laid out differently. An argument that is not expected is
+  counted in the error, not repeated.
 - **The crate `verkodo-sdk` is now `verkodo-service`:** the same code under the name every falkOSS project uses for the
   layer of commands and queries. Programs that build it in change the dependency in `Cargo.toml` and `verkodo_sdk::` to
   `verkodo_service::`; nothing else changes – the command line, the language server and the API stay as they are.

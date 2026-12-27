@@ -65,6 +65,8 @@ here, one point per rule with its reason.
 - No personal data in tracked files (names, paths like `/Users/…`, hostnames, keys).
 - Claims need a source; unverified statements are marked **OPEN**.
 - No externally loaded fonts or scripts in anything web-based.
+- What verkodo takes from outside the falkOSS stack stands in `dependencies.toml` with its reason; the command line and
+  its errors are `kernoid-runtime`'s.
 - Dependencies at least 14 days old: ranges in `Cargo.toml`, exact in `Cargo.lock` and `package.json`
   (CONTRIBUTING.md); every crate but `verkodo-wasm` goes to crates.io from a tag `v*` (`release.yml`); Rust edition 2024, the toolchain in
   `rust-toolchain.toml`; TypeScript 6 until Svelte supports 7, Node 26, pnpm.

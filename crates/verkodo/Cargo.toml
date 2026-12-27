@@ -14,8 +14,7 @@ readme = "../../README.md"
 
 [dependencies]
 serde_json.workspace = true
-anyhow.workspace = true
-clap.workspace = true
+kernoid-runtime = { workspace = true, features = ["cli", "error"] }
 verkodo-api.workspace = true
 verkodo-web.workspace = true
 verkodo-service.workspace = true
