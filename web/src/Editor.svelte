@@ -722,6 +722,9 @@
         <button class="tool" onclick={reset}>{t("Beispiele neu laden", "Load the examples again")}</button>
         <small>{t("verwirft alle Änderungen in diesem Browser", "discards all changes in this browser")}</small>
       </div>
+      <div class="row">
+        <a href="{import.meta.env.BASE_URL}licenses.txt" target="_blank">{t("Lizenzen der Werke anderer in verkodo", "Licences of the works of others in verkodo")}</a>
+      </div>
     </div>
   </Modal>
 {:else if dialog === "keys"}

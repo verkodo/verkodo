@@ -2,7 +2,7 @@
 // The web app is built into crates/verkodo-web/web/, which the verkodo binary embeds – inside the crate, so that it is
 // part of the crate on crates.io too. In development, `pnpm dev` serves it and passes
 // /api on to a `verkodo serve` running on the usual port. The editor bundles the examples from ../examples and the
-// WebAssembly module from `pnpm wasm` (src/lib/verkodo.wasm).
+// WebAssembly module from `pnpm wasm` (src/lib/verkodo.wasm). Its source maps say what is in it (scripts/licenses.py).
 //
 // `pnpm build:pages` builds it for a static host instead (GitHub Pages at verkodo.dev, below /editor/; another path with
 // `pnpm build:pages --base /path/`) into dist-pages/: no server, so no API and no Lean, and the Content-Security-Policy comes as a
@@ -47,7 +47,7 @@ export default defineConfig(({ mode }) =>
       }
     : {
         plugins: [svelte()],
-        build: { outDir: "../crates/verkodo-web/web", emptyOutDir: true, assetsInlineLimit: 0 },
+        build: { outDir: "../crates/verkodo-web/web", emptyOutDir: true, assetsInlineLimit: 0, sourcemap: true },
         server: { proxy: { "/api": "http://127.0.0.1:8080" }, fs: { allow: [".."] } },
       },
 );

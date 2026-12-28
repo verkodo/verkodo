@@ -83,3 +83,5 @@ serve 80	exit 2
 openapi	Cli { command: Openapi }
 openapi a	exit 2
 openapi --help	exit 0
+licenses	Cli { command: Licenses }
+licenses a	exit 2

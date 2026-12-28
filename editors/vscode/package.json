@@ -2,7 +2,7 @@
   "name": "verkodo",
   "displayName": "verkodo",
   "description": "verkodo – mathematics and law written formally, checked by machine: highlighting, and the verkodo language server (diagnostics, hover, go to definition, outline, formatting, Lean on save).",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "publisher": "falkoss",
   "license": "AGPL-3.0-or-later",
   "repository": {
@@ -93,7 +93,7 @@
     ]
   },
   "scripts": {
-    "build": "tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --minify --outfile=out/extension.js",
+    "build": "tsc -p . --noEmit && esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --minify --sourcemap=external --outfile=out/extension.js",
     "test": "node test/grammar.mjs",
     "package": "pnpm build && vsce package --no-dependencies"
   },

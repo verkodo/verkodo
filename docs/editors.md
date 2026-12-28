@@ -119,5 +119,8 @@ given, so `--lean` belongs only where whoever can reach the server may run code 
 The server's Content-Security-Policy allows nothing inline but what carries a nonce new with every page, and
 WebAssembly (`'wasm-unsafe-eval'`, not `eval`).
 
+The licences of what others made and is in the editor are at `/licenses.txt`, linked in the settings; those of the
+command line prints `verkodo licenses`.
+
 A prototype (2026-11-06). **OPEN:** a time limit for Lean and a sandbox before `--lean` faces others; opening and
 saving files on disk; search, completion, renaming; going to declarations in Mathlib from the browser.

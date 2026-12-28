@@ -8,7 +8,23 @@ here; the commits between their tags say what changed.
 
 ## [Unreleased]
 
+## [0.7.0] – 2026-12-28
+
+The licences of everything others made come along with the program, the web editor and the extension, and falkOSS's own
+code takes the place of more packages from outside.
+
+### Added
+
+- **The licences of what others made** are in all that verkodo gives out: `verkodo licenses` prints them, the web editor
+  has them at `/licenses.txt` and links them in its settings, the extension for VS Code has them as `licenses.txt`, and a
+  site by `verkodo render` that computes with verkodo's WebAssembly has them as `assets/licenses.txt`.
+
 ### Changed
+
+- **The web editor is answered with an `ETag`** for all but its page, so a browser that has a file is told so (304); a
+  file under `/assets/` that is not there is 404, no longer the page. Programs that build in `verkodo-web`: `wasm` returns
+  `&'static [u8]` in place of `Vec<u8>`, and `licenses` is new.
+- The crates need the kit of kernoid 0.12.
 
 - **The command line reads its arguments with `kernoid-runtime`** instead of clap: the same commands, options, defaults
   and exit codes; help and error messages are worded and laid out differently. An argument that is not expected is

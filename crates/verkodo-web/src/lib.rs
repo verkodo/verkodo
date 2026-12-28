@@ -5,26 +5,30 @@
 
 use axum::{
     Router,
-    http::header,
-    response::{Html, IntoResponse, Response},
+    http::{HeaderMap, Uri},
+    response::Response,
 };
+use kernoid_embed::{Folder, Web};
 
 /// `router` with the web editor around it: every path it does not know is a file of the editor or the editor itself.
 pub fn around<S: Clone + Send + Sync + 'static>(router: Router<S>) -> Router<S> {
     router.fallback(page)
 }
 
-/// The web editor, built by `pnpm build` in `web/` into this crate (`web/` here) and embedded; a build without it
-/// says so.
-#[derive(rust_embed::Embed)]
-#[folder = "web"]
-#[allow_missing = true]
-struct WebApp;
+/// The web editor, built by `pnpm build` in `web/` into this crate (`web/` here) and embedded; empty in a build without
+/// it.
+static WEB_APP: Folder = kernoid_embed::folder!("web");
 
 /// verkodo as WebAssembly from the built web editor – for pages that compute in the browser (`verkodo render`); `None`
 /// in a build without the web editor.
-pub fn wasm() -> Option<Vec<u8>> {
-    WebApp::iter().find(|p| p.ends_with(".wasm")).and_then(|p| WebApp::get(&p)).map(|f| f.data.into_owned())
+pub fn wasm() -> Option<&'static [u8]> {
+    WEB_APP.iter().find(|file| file.path().ends_with(".wasm")).map(|file| file.data())
+}
+
+/// The licences of what others made and is in the web editor and in [`wasm`] (`scripts/licenses.py`), to go along with
+/// them; `None` in a build without the web editor.
+pub fn licenses() -> Option<&'static str> {
+    WEB_APP.get("licenses.txt").and_then(|file| std::str::from_utf8(file.data()).ok())
 }
 
 /// What the web app may load: itself only – no script, style, font or connection elsewhere, no frames around it.
@@ -56,41 +60,18 @@ const NO_WEB_APP: &str = "<!doctype html><html lang=\"en\"><meta charset=\"utf-8
 build again. The API, if it runs, is at <code>/api/v1</code>.</p>";
 
 /// A file of the web app; any other path is the app itself, which routes by the address.
-async fn page(uri: axum::http::Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
-    let (file, path) = match WebApp::get(path) {
-        Some(file) if !path.is_empty() => (file, path),
-        _ => match WebApp::get("index.html") {
-            Some(file) => (file, "index.html"),
-            None => return Html(NO_WEB_APP).into_response(),
-        },
-    };
-    // Built files carry their hash in their name and never change; the page itself is asked for every time.
-    let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
+async fn page(uri: Uri, headers: HeaderMap) -> Response {
     let nonce = nonce();
-    let data = if path == "index.html" {
-        let page = String::from_utf8_lossy(&file.data).replace(NONCE_SLOT, &format!(r#"content="{nonce}""#));
-        page.into_bytes().into()
-    } else {
-        file.data
-    };
-    (
-        [
-            (header::CONTENT_TYPE, file.metadata.mimetype().to_owned()),
-            (header::CACHE_CONTROL, cache.to_owned()),
-            (header::CONTENT_SECURITY_POLICY, policy(&nonce)),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-            (header::REFERRER_POLICY, "no-referrer".to_owned()),
-        ],
-        data,
-    )
-        .into_response()
+    Web::new(&WEB_APP, &policy(&nonce))
+        .not_built(NO_WEB_APP)
+        .page(|html| html.replace(NONCE_SLOT, &format!(r#"content="{nonce}""#)))
+        .answer(uri.path(), &headers)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
+    use axum::{body::Body, http::header};
     use http_body_util::BodyExt;
     use tower::ServiceExt;
 

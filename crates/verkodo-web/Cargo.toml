@@ -11,12 +11,15 @@ homepage.workspace = true
 keywords = ["verkodo","web-editor","editor","webassembly"]
 categories = ["web-programming::http-server"]
 # The web editor, built by `pnpm build` in web/ (ignored by git), is part of the crate.
-include = ["src/**/*.rs", "web/**/*"]
+include = ["build.rs", "src/**/*.rs", "web/**/*"]
 
 [dependencies]
 axum.workspace = true
 getrandom.workspace = true
-rust-embed.workspace = true
+kernoid-embed = { workspace = true, features = ["axum"] }
+
+[build-dependencies]
+kernoid-embed.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true

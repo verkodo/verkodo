@@ -141,6 +141,8 @@ commands! {
         },
         /// Prints the API's description in OpenAPI – what api/openapi.json holds.
         Openapi,
+        /// Prints the licences of what others made and is in the program.
+        Licenses,
     }
 }
 
@@ -172,8 +174,14 @@ fn main() -> Result<ExitCode> {
             let lean_dir = prove.then_some(lean.dir.as_path());
             knowledge_command(&input.paths, lean_dir, |sources, analysis, report| {
                 let wasm = verkodo_web::wasm();
-                for page in knowledge::render(sources, analysis, report, &out, &lang, &title, wasm.as_deref())? {
+                for page in knowledge::render(sources, analysis, report, &out, &lang, &title, wasm)? {
                     eprintln!("wrote {}", page.display());
+                }
+                // verkodo's WebAssembly in the site brings the licences of what is in it.
+                if let (Some(_), Some(licenses)) = (wasm, verkodo_web::licenses()) {
+                    let file = out.join("assets").join("licenses.txt");
+                    std::fs::write(&file, licenses)?;
+                    eprintln!("wrote {}", file.display());
                 }
                 Ok(())
             })
@@ -263,7 +271,19 @@ fn main() -> Result<ExitCode> {
             println!("{}", verkodo_api::openapi());
             Ok(ExitCode::SUCCESS)
         }
+        Command::Licenses => {
+            kernoid_runtime::cli::print_text(&licenses());
+            Ok(ExitCode::SUCCESS)
+        }
     }
+}
+
+/// The licences of what others made and is in the program (`scripts/licenses.py`); the web editor brings its own.
+const LICENSES: &str = include_str!("../licenses.txt");
+
+fn licenses() -> String {
+    // Without a build of web/ there is nothing of it in the program either.
+    verkodo_web::licenses().map_or(LICENSES.to_owned(), |web| format!("{LICENSES}{}\n{web}", "-".repeat(80)))
 }
 
 /// `verkodo fmt`: every `.vk` file of the paths in the way of writing asked for.
@@ -354,7 +374,15 @@ fn summary(r: &Report) {
 
 #[cfg(test)]
 mod tests {
-    use super::Cli;
+    use super::{Cli, licenses};
+
+    #[test]
+    fn it_brings_the_licences_of_what_is_in_it() {
+        let all = licenses();
+        let has = |name: &str| all.lines().any(|line| line == name);
+        assert!(has("Rust's standard library") && has("tokio") && has("Crimson Pro"));
+        assert_eq!(has("svelte"), verkodo_web::wasm().is_some());
+    }
 
     /// Every command, option and default is there and read as it was written down; the cases are what verkodo 0.6.1,
     /// built with clap, read.

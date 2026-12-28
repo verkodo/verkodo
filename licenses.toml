@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# The licences of what others made, for each thing verkodo gives out: what it is built of, and the file its texts go to.
+# scripts/licenses.py – kernoid's, copied as it is – reads this and explains it; CI compares each file with `--check`.
+
+# The systems the command line is built for from crates.io (falkoss/starterpack, docs/practices.md, "Platforms").
+targets = [
+  "aarch64-apple-darwin",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+]
+# The licence of the repository's own crates; another one is an error.
+ours = ["AGPL-3.0-or-later"]
+
+# The web editor in it has a file of its own.
+[programs.verkodo]
+file = "crates/verkodo/licenses.txt"
+crates = [{ manifest = "Cargo.toml", package = "verkodo" }]
+head = """
+verkodo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/verkodo/verkodo
+In it are the works of others below, each with its licence.
+"""
+
+# The web editor and verkodo as WebAssembly in it, which `verkodo render` also puts into the sites it writes. Needs the
+# build (`pnpm wasm` and `pnpm build` in web/), which takes the file along from public/.
+[programs.web-app]
+file = "web/public/licenses.txt"
+crates = [{ manifest = "Cargo.toml", package = "verkodo-wasm", targets = ["wasm32-unknown-unknown"] }]
+npm = [{ bundle = "crates/verkodo-web/web" }]
+works = ["vite"]
+head = """
+verkodo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/verkodo/verkodo
+In its web editor and its WebAssembly are the works of others below, each with its licence.
+"""
+
+# The extension for VS Code. Needs its build (`pnpm build` in editors/vscode/).
+[programs.vscode]
+file = "editors/vscode/licenses.txt"
+npm = [{ bundle = "editors/vscode/out" }]
+works = ["esbuild"]
+head = """
+verkodo is free software under the GNU Affero General Public License, version 3 or later: https://github.com/verkodo/verkodo
+In its extension for VS Code are the works of others below, each with its licence.
+"""
+
+# What is no crate and no package of npm. With `in` it comes along with a crate of the repository.
+[works]
+crimson-pro = { in = ["verkodo-render/html"], name = "Crimson Pro", file = "crates/verkodo-render/assets/fonts/OFL.txt" }
+# A few lines of their own in what they build.
+esbuild = { name = "esbuild", file = "scripts/licenses/esbuild.txt" }
+vite = { name = "Vite", file = "scripts/licenses/vite.txt" }

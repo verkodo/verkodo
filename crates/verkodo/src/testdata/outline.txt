@@ -43,3 +43,4 @@ serve
   --port default=8080
   --lean
 openapi
+licenses
