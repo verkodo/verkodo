@@ -72,6 +72,31 @@ record attempt {
   field head : commit { label en "head to be merged" }
 }
 
+enum refusal {
+  label en "why a merge is refused"
+  value other_branch { label en "the proposal goes into another branch" }
+  value outdated_head { label en "the head is not the current one" }
+  value too_few_approvals { label en "too few approvals that count" }
+  value objection { label en "a person of the group asks for changes" }
+}
+
+enum cause {
+  label en "why an approval does not count"
+  value not_in_group { label en "the person is not in the group" }
+  value own { label en "it is the author's own" }
+  value other_head { label en "it is about another head" }
+  value withdrawn { label en "it was withdrawn" }
+  value key_stolen { label en "its key was stolen" }
+  value replaced { label en "the same person gave a later review that counts" }
+}
+
+record uncounted {
+  label en "approval that does not count"
+  field review : int { label en "review" }
+  field who : person { label en "person" }
+  field why : cause { label en "reason" }
+}
+
 norm standing {
   label en "a review counts"
   input r : review { label en "review" }
@@ -156,6 +181,41 @@ norm merge {
     when m.proposal.into == branch and current_head.holds(m = m, l = l) and approvals >= max(1, threshold)
     unless objection then false
   }
+  rule reasons : list refusal {
+    label en "why it may not be merged"
+    default [
+      refusal.other_branch where m.proposal.into != branch,
+      refusal.outdated_head where not current_head.holds(m = m, l = l),
+      refusal.too_few_approvals where approvals < max(1, threshold),
+      refusal.objection where objection
+    ]
+  }
+  rule missing : int {
+    label en "approvals still missing"
+    default max(0, max(1, threshold) - approvals)
+  }
+  rule objectors : list person {
+    label en "who asks for changes"
+    default [r.who for r in l.reviews where r.of == m.proposal.at and r.result == verdict.changes
+      and any(g.who == r.who for g in group) and last_word.holds(r = r, m = m, l = l)]
+  }
+  rule given : list review {
+    label en "approvals of this proposal, whether they count or not"
+    default [r for r in l.reviews where r.of == m.proposal.at and r.result == verdict.approve
+      and m.proposal.at < r.at and r.at < m.now]
+  }
+  rule not_counted : list uncounted {
+    label en "approvals that do not count, with every reason"
+    default [
+      uncounted(review = r.at, who = r.who, why = cause.not_in_group) for r in given where not any(g.who == r.who for g in group),
+      uncounted(review = r.at, who = r.who, why = cause.own) for r in given where r.who == m.proposal.author and not author_counts,
+      uncounted(review = r.at, who = r.who, why = cause.other_head) for r in given where r.head != m.head,
+      uncounted(review = r.at, who = r.who, why = cause.withdrawn) for r in given where standing.withdrawn(r = r, m = m, l = l),
+      uncounted(review = r.at, who = r.who, why = cause.key_stolen) for r in given where standing.key_stolen(r = r, m = m, l = l),
+      uncounted(review = r.at, who = r.who, why = cause.replaced) for r in given
+        where standing.counts(r = r, m = m, l = l) and not last_word.holds(r = r, m = m, l = l)
+    ]
+  }
 }
 
 theorem no_merge_without_approval {
@@ -202,4 +262,67 @@ theorem zero_counts_as_one {
   params lean "(i : merge.Inputs)"
   statement lean "merge.allowed { i with threshold := 0 } = merge.allowed { i with threshold := 1 }"
   proof lean "by simp [merge.allowed, merge.approvals, merge.objection]"
+}
+
+theorem reasons_say_whether {
+  label en "there is a reason exactly if the merge is refused"
+  params lean "(i : merge.Inputs)"
+  statement lean "merge.allowed i = true ↔ merge.reasons i = []"
+  proof lean ```
+    by
+      unfold merge.allowed merge.reasons
+      cases merge.objection i <;> cases current_head.holds { m := i.m, l := i.l } <;>
+        by_cases hb : i.m.proposal.into = i.branch <;>
+        by_cases ha : merge.approvals i < max 1 i.threshold <;>
+        simp [hb, ha, bne, not_le.mpr, le_of_not_gt]
+  ```
+}
+
+theorem no_approval_is_lost {
+  label en "an approval counts, or it is said why not"
+  params lean "(i : merge.Inputs) (r : review)"
+  statement lean ```
+    r ∈ merge.given i →
+      ((∃ g ∈ i.group, g.who = r.who) ∧ (i.author_counts = true ∨ r.who ≠ i.m.proposal.author) ∧
+        last_word.holds { r := r, m := i.m, l := i.l } = true) ∨
+      ∃ u ∈ merge.not_counted i, u.review = r.at ∧ u.who = r.who
+  ```
+  proof lean ```
+    by
+      intro hr
+      by_contra h
+      simp only [not_or, not_exists, not_and] at h
+      obtain ⟨hc, hu⟩ := h
+      have no : ∀ (c : cause) (p : review → Bool),
+          (∀ u ∈ ((merge.given i).filter p).map (fun x => ({ review := x.at, who := x.who, why := c } : uncounted)),
+            u ∈ merge.not_counted i) → p r = false := by
+        intro c p hs
+        cases hp : p r
+        · rfl
+        · exact absurd rfl (hu _ (hs _ (List.mem_map.mpr ⟨r, List.mem_filter.mpr ⟨hr, hp⟩, rfl⟩)) rfl)
+      have h1 := no cause.not_in_group (fun r => !(i.group.any (fun g => g.who == r.who)))
+        (fun u h => by unfold merge.not_counted; simp only [List.mem_append]; tauto)
+      have h2 := no cause.own (fun r => r.who == i.m.proposal.author && !i.author_counts)
+        (fun u h => by unfold merge.not_counted; simp only [List.mem_append]; tauto)
+      have h3 := no cause.other_head (fun r => r.head != i.m.head)
+        (fun u h => by unfold merge.not_counted; simp only [List.mem_append]; tauto)
+      have h4 := no cause.withdrawn (fun r => standing.withdrawn { r := r, m := i.m, l := i.l })
+        (fun u h => by unfold merge.not_counted; simp only [List.mem_append]; tauto)
+      have h5 := no cause.key_stolen (fun r => standing.key_stolen { r := r, m := i.m, l := i.l })
+        (fun u h => by unfold merge.not_counted; simp only [List.mem_append]; tauto)
+      have h6 := no cause.replaced (fun r => standing.counts { r := r, m := i.m, l := i.l } &&
+          !last_word.holds { r := r, m := i.m, l := i.l })
+        (fun u h => by unfold merge.not_counted; simp only [List.mem_append]; tauto)
+      simp only [merge.given, List.map_id', List.mem_filter, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hr
+      have about : standing.about_this { r := r, m := i.m, l := i.l } = true := by
+        simp only [standing.about_this, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
+        exact ⟨⟨⟨hr.2.1.1.1, by simpa using h3⟩, hr.2.1.2⟩, hr.2.2⟩
+      have counts : standing.counts { r := r, m := i.m, l := i.l } = true := by
+        simp [standing.counts, h4, h5, about]
+      refine hc ?_ ?_ (by simpa [counts] using h6)
+      · simpa using h1
+      · cases ha : i.author_counts
+        · right; simpa [ha] using h2
+        · left; rfl
+  ```
 }
