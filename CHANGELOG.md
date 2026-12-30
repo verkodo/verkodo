@@ -36,6 +36,8 @@ here; the commits between their tags say what changed.
   unknown, with the reason. Amounts of everyday size were not affected.
 - **More names work in Lean**: a declaration, input or field called like a word that Lean or Mathlib reserves (`until`,
   `says`, `using` …) is now written so that Lean reads it as a name.
+- **Fields of records are shown**: a site, a PDF and the hover in editors named only the record, so `owner.age >= owner.limit`
+  read "Owner ≥ Owner". It is "Owner ▸ Age ≥ Owner ▸ Limit" now, each part a link. What was computed and proved was right.
 - **`(if c then 1 else 0.5)` works in Lean**: the whole number becomes a fraction like the other.
 
 ## [0.7.0] – 2026-12-28

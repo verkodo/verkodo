@@ -447,6 +447,20 @@ impl R<'_> {
         self.f.code(&out)
     }
 
+    /// A name in an expression with the fields read after it: `owner.age` as "Owner ▸ Age", each part a link. Labels may
+    /// hold dots, commas and colons, and "›" beside a comparison reads as "greater than"; hence the sign.
+    fn path(&self, file: usize, p: &verkodo_syntax::ast::Path) -> String {
+        let Some(fields) = self.a.fields.get(&(file, p.span)) else {
+            return self.sym_ref_at(file, p.span, &p.joined(), true);
+        };
+        let first = p.segments.first().map_or("", |s| s.text.as_str());
+        let mut out = self.sym_ref_at(file, p.span, first, true);
+        for f in fields {
+            out += &format!("{}{} {}", self.f.nbsp(), self.f.text("▸"), self.sym_ref(*f, &self.label(*f)));
+        }
+        out
+    }
+
     fn number(&self, n: &str) -> String {
         let n = n.replace('_', "");
         let (int, frac) = n.split_once('.').unwrap_or((&n, ""));
@@ -463,7 +477,7 @@ impl R<'_> {
 
     fn expr(&self, file: usize, e: &Expr) -> String {
         match &e.kind {
-            ExprKind::Ref(p) => self.sym_ref_at(file, p.span, &p.joined(), true),
+            ExprKind::Ref(p) => self.path(file, p),
             ExprKind::Money(n, unit) if unit.text != "EUR" => {
                 format!(
                     "{}{}{}",

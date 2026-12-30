@@ -188,4 +188,25 @@ mod tests {
         assert!(md.contains("*pos* `0 < x`"), "{md}");
         assert_eq!(tick("a`b"), "``a`b``");
     }
+
+    #[test]
+    fn a_field_is_named_with_what_it_is_read_from() {
+        let src = r#"module m original en
+            record limit { label en "Limit" field low : int { label en "from" } }
+            record person { label en "Person" field age : int { label en "Age" } field limit : limit { label en "Limits" } }
+            norm n { label en "N"
+              input owner : person { label en "Owner" }
+              input others : list person { label en "Others" }
+              rule old : bool = owner.age >= owner.limit.low { label en "Old" }
+              rule ages : int = sum(p.age for p in others where p.age > owner.age) { label en "Ages" }
+              rule plain : int = ages { label en "Plain" } }"#;
+        let ws = Sources::from_sources(vec![("m.vk".into(), src.into())]);
+        let a = verkodo_core::analyze(&ws);
+        assert!(a.diags.is_empty(), "{:?}", a.diags);
+        let shown = |id: &str| symbol_hover(&ws, &a, None, a.by_id[id], "en").replace('\u{a0}', " ");
+        assert!(shown("m.n.old").contains("Owner ▸ Age ≥ Owner ▸ Limits ▸ from"), "{}", shown("m.n.old"));
+        let ages = shown("m.n.ages");
+        assert!(ages.contains("p ▸ Age for each p in Others where p ▸ Age"), "{ages}");
+        assert!(!shown("m.n.plain").contains('▸'));
+    }
 }
