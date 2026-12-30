@@ -14,7 +14,8 @@ here; the commits between their tags say what changed.
   looks things up in long lists by index and never computes with a number that does not fit. Next to it come tests with
   the values of verkodo's own evaluation, and `--prove` lets Lean check for every rule that what the Rust computes is what
   the norm says. Money, decimals and percentages are exact fractions there too, rounded only where the norm rounds, and
-  a unit that only names things can hold UUIDs or hashes (`--key`). What is left out is named with the reason. See
+  a unit that only names things can hold UUIDs or hashes (`--key`). What is left out is named with the reason. What
+  a written file holds of verkodo is under the MIT licence, so it can go into any program. See
   [Rust from norms](docs/rust.md).
 - **Rules that give records and lists**: `[reason.too_few where count(p in postings) < 2, …]`, `[p for p in postings where …]`
   and `posting(owner = …, amount = …)`, so that a check can say why it refuses. Lists may hold values of an enumeration and

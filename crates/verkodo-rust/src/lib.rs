@@ -5,6 +5,9 @@
 //!
 //! What the proof does not cover: that the Rust and the Lean written from the same form mean the same, and the few
 //! functions every file brings along (`rt.rs`). The cases test both.
+//!
+//! This crate is under the AGPL, but what it writes is not: whatever of verkodo gets into a written file – `rt.rs`,
+//! `rt.lean` and the frame around the rules, from the texts in these modules – is under the MIT licence there.
 
 mod cases;
 mod ir;

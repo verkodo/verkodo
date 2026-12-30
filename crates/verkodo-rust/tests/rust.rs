@@ -65,6 +65,15 @@ fn sums_and_what_every_file_brings_along() {
         let w = written(&[BOOKING], width);
         let cases = w.cases.as_ref().unwrap();
         assert_eq!(cases.noticed, cases.changes, "{:?}", cases.unnoticed);
+        // What is verkodo's is marked, and nothing is said about the licence of the rules.
+        let (rules, rt) = w.code.split_once("// SPDX-SnippetBegin\npub mod rt {").unwrap();
+        assert!(!rules.contains("SPDX-") && !cases.code.contains("SPDX-"));
+        assert!(
+            rt.contains(concat!("SPDX-License", "-Identifier: MIT\n")) && rt.contains("Permission is hereby granted"),
+            "{rt}"
+        );
+        assert!(rt.ends_with("}\n// SPDX-SnippetEnd\n"));
+        assert!(!w.code.contains("AGPL"));
         // Each party and currency is added up once.
         assert!(w.code.contains(".distinct(|x| &x.by_owner_and_currency"), "{}", w.code);
         passes(&format!("booking-{}", width.name()), &w, Some(&more));

@@ -18,13 +18,6 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the verkodo contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
-# Copied into every file that `verkodo rust` writes, so without a header of their own.
-[[annotations]]
-path = ["crates/verkodo-rust/src/rt.rs", "crates/verkodo-rust/src/rt.lean"]
-precedence = "aggregate"
-SPDX-FileCopyrightText = "falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the verkodo contributors"
-SPDX-License-Identifier = "AGPL-3.0-or-later"
-
 # The documentation's text, free to move into whitepapers and specifications.
 [[annotations]]
 path = "docs/**/*.md"

@@ -55,6 +55,7 @@ here, one point per rule with its reason.
 ## Licences
 
 - Everything here: **AGPL-3.0-or-later**, an SPDX header in every own source file; REUSE checked in CI.
+  Except what `verkodo rust` puts into the files it writes (`crates/verkodo-rust/src/rt.rs`, `rt.lean`, the frame): MIT.
 - The documentation's text (`docs/**/*.md`) is **CC BY 4.0**, the API's description (`api/openapi.json`) **MIT**.
 - `examples/`: the content under **CC BY 4.0**, named in each file's header.
 - `docs/assets/` and `web/public/favicon.svg` are copies from `verkodo/brand` under CC BY-ND 4.0 – update them by copying, never edit them here.

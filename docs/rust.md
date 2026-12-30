@@ -71,3 +71,12 @@ is finite, the numbers of a norm are not.
 
 Everything a rule can say is written but fractions of a unit (`way / 2` for a `km`; `way / 1 km` is a number and fine).
 Such a rule is left out with a warning that names the reason, and so are the rules that use it.
+
+## The licence of a written file
+
+verkodo itself is under the AGPL, the files it writes are not. What they hold of verkodo – the module `rt` and the frame
+around the rules – is under the MIT licence, so they can go into any program, also one that is not open. The licence asks
+that its notice, which stands in `rt`, comes along with the program, as for any library.
+
+The rules are a translation of the `.vk` file and stay under its licence: those of
+[sciaro](https://github.com/verkodo/sciaro), for example, under CC BY 4.0, which asks to name the source.

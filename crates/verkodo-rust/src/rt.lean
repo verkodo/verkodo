@@ -1,3 +1,5 @@
+-- SPDX-FileCopyrightText: 2026 falkOSS – Falcon Lake Open Source Software gUG (haftungsbeschränkt) i. G. and the verkodo contributors
+-- SPDX-License-Identifier: MIT
 -- What the Rust written by verkodo stands on, in Lean: `none` is an error of the Rust, `some x` its value.
 namespace verkodo.rust
 
