@@ -59,6 +59,10 @@ eval a --norm n --cases c.jsonl --json	Cli { command: Eval { input: Input { path
 eval a --norm n --json --json	exit 2
 eval a --norm n --set -1	exit 2
 eval a --norm n --set=x=-1	Cli { command: Eval { input: Input { paths: ["a"] }, norm: "n", set: ["x=-1"], cases: None, json: false } }
+rust a -o r.rs	Cli { command: Rust { input: Input { paths: ["a"] }, out: "r.rs", int: "i64", no_cases: false, check: false, prove: false, lean: Lean { dir: "lean" } } }
+rust a b --out r.rs --int i128 --no-cases --check --prove --lean l	Cli { command: Rust { input: Input { paths: ["a", "b"] }, out: "r.rs", int: "i128", no_cases: true, check: true, prove: true, lean: Lean { dir: "l" } } }
+rust a	exit 2
+rust -o r.rs	exit 2
 translations a	Cli { command: Translations { input: Input { paths: ["a"] }, missing: false } }
 translations a --missing	Cli { command: Translations { input: Input { paths: ["a"] }, missing: true } }
 translations	exit 2

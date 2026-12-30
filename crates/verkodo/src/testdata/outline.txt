@@ -30,6 +30,14 @@ eval
   --set repeated
   --cases
   --json switch
+rust
+  <paths> required repeated
+  --out -o required
+  --int default=i64
+  --no-cases switch
+  --check switch
+  --prove switch
+  --lean default=lean
 translations
   <paths> required repeated
   --missing switch

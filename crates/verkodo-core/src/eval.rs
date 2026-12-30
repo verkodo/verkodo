@@ -240,7 +240,16 @@ pub struct Step {
 
 /// Every member of a norm with its value, inputs first, then constants and rules in the order they are written.
 pub fn evaluate(ws: &Sources, a: &Analysis, norm: usize, inputs: &HashMap<String, String>) -> Vec<Step> {
-    let mut ev = Eval::new(ws, a, Some(inputs), HashMap::new());
+    steps(Eval::new(ws, a, Some(inputs), HashMap::new()), norm)
+}
+
+/// Like [`evaluate`], for inputs that are values already, by symbol.
+pub fn evaluate_values(ws: &Sources, a: &Analysis, norm: usize, inputs: HashMap<usize, Value>) -> Vec<Step> {
+    steps(Eval::new(ws, a, None, inputs), norm)
+}
+
+fn steps(mut ev: Eval, norm: usize) -> Vec<Step> {
+    let a = ev.a;
     let members: Vec<usize> = (0..a.symbols.len()).filter(|&m| a.parent(m) == Some(norm)).collect();
     let mut steps: Vec<Step> = members
         .iter()
@@ -452,13 +461,35 @@ impl<'a> Eval<'a> {
             ExprKind::Apply(p, args) => self.apply(file, p, args),
             ExprKind::Table(t) => self.table(file, t),
             ExprKind::Binary(op, x, y) => {
-                let (l, r) = (self.expr(file, x), self.expr(file, y));
+                let l = self.expr(file, x);
+                // Decided without the other side, which is then not computed – as `binary` would decide.
+                if matches!((op, &l), (BinOp::And, Bool(false)) | (BinOp::Or, Bool(true))) {
+                    return l;
+                }
+                let r = self.expr(file, y);
                 binary(*op, l, r)
             }
         }
     }
 
     fn reference(&mut self, file: usize, p: &Path) -> Value {
+        // Lists and records can be long: only what is asked for is copied, not all it is part of.
+        if let Some(fields) = self.a.fields.get(&(file, p.span)) {
+            let base = match self.a.refs.get(&(file, p.span)) {
+                Some(Target::Local { name, .. }) => self.locals.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v),
+                Some(Target::Symbol(s)) => self.memo.get(s).or_else(|| self.given.get(s)),
+                _ => None,
+            };
+            let found = base.and_then(|base| {
+                fields.iter().try_fold(base, |v, &f| match v {
+                    Value::Record(fs) => fs.get(self.a.symbols[f].id.rsplit('.').next().unwrap_or_default()),
+                    _ => None,
+                })
+            });
+            if let Some(v) = found {
+                return v.clone();
+            }
+        }
         let base = match self.a.refs.get(&(file, p.span)) {
             Some(Target::Local { name, .. }) => match self.locals.iter().rev().find(|(n, _)| n == name) {
                 Some((_, v)) => v.clone(),

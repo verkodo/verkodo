@@ -203,96 +203,54 @@ fn fractional(e: &Expr) -> bool {
     }
 }
 
-/// Words Lean reserves: a name of verkodo that is one is written `«…»` in Lean.
-const LEAN_KEYWORDS: &[&str] = &[
-    "at",
-    "by",
-    "do",
-    "else",
-    "end",
-    "fun",
-    "from",
-    "have",
-    "if",
-    "in",
-    "let",
-    "match",
-    "then",
-    "with",
-    "where",
-    "open",
-    "namespace",
-    "section",
-    "theorem",
-    "lemma",
-    "def",
-    "example",
-    "instance",
-    "structure",
-    "inductive",
-    "class",
-    "import",
-    "export",
-    "universe",
-    "variable",
-    "show",
-    "calc",
-    "mut",
-    "for",
-    "unless",
-    "return",
-    "try",
-    "catch",
-    "finally",
-    "break",
-    "continue",
-    "deriving",
-    "attribute",
-    "local",
-    "private",
-    "protected",
-    "noncomputable",
-    "partial",
-    "unsafe",
-    "macro",
-    "syntax",
-    "notation",
-    "axiom",
-    "opaque",
-    "abbrev",
-    "this",
-    "Type",
-    "Prop",
-    "Sort",
-    "forall",
-    "exists",
-    "suffices",
-    "obtain",
-    "nomatch",
-    "nofun",
-    "termination_by",
-    "decreasing_by",
-    "mutual",
-    "omit",
-    "include",
-    "extends",
-    "λ",
-    "Π",
-    "Σ",
-];
+/// Words Lean and Mathlib reserve – every token of `Lean.Parser.getTokenTable` after `import Mathlib` that reads like a
+/// name (Lean 4.38.0-rc2, 2026-12-30), and a few that only look odd: a name of verkodo that is one is written `«…»`.
+const LEAN_KEYWORDS: &str = "GL PiType Prop Sort StateRefT Type abbrev add_aesop_rules add_decl_doc alias allow_unused_tactic \
+    assertInstancesCommuteLiftImpl assert_no_sorry assert_not_exists assert_not_imported \
+    assumeInstancesCommuteDummy at attribute aux_def axiom bif binder_predicate break builtin_cbv_simproc \
+    builtin_cbv_simproc_decl builtin_dsimproc builtin_dsimproc_decl builtin_grind_propagator builtin_initialize \
+    builtin_simproc builtin_simproc_decl by by_elab calc catch cbv_eval cbv_simproc cbv_simproc_decl class \
+    coinductive coinductive_fixpoint continue dbg_trace declare_aesop_rule_sets declare_bitwise_int_theorems \
+    declare_bitwise_uint_theorems declare_command_config_elab declare_command_config_elab_legacy \
+    declare_config_elab declare_config_elab_legacy declare_core_config_elab declare_decidable_int_quantifiers \
+    declare_decidable_uint_quantifiers declare_eval_bin declare_eval_bin_bitwise declare_eval_bin_bool_pred \
+    declare_int_theorems declare_simp_like_tactic declare_sint_simprocs declare_syntax_cat \
+    declare_term_config_elab declare_uint_simprocs declare_uint_theorems decreasing_by def def_eval_config_item \
+    def_wanted deprecate deprecated_module deprecated_syntax deriving distTriang do docs_to_verso dsimproc \
+    dsimproc_decl elab elab_rules elab_stx_quot else end erase_aesop_rules eval_prec eval_prio example exists \
+    export extend_docs extends finally for forall from from_lrat fun generalizing grind_annotated grind_pattern \
+    grind_propagator guard_min_heartbeats have haveI hiding if import in include include_str inductive \
+    inductive_fixpoint inferInstanceAs infix infixl infixr init_grind_norm init_quot initialize \
+    initialize_simps_projections insert_to_additive_translation insert_to_dual_translation instance \
+    instance_wanted irreducible_def kerodon leading_parser lemma let letI let_delayed let_expr let_fun \
+    let_impl_detail let_tmp library_note local logNamedError logNamedErrorAt logNamedWarning logNamedWarningAt \
+    lrat_proof macro macro_rules match match_expr matches max_prec meta mk_iff_of_inductive_prop mod_cast \
+    monotonicity_by mut mutual name_poly_vars name_power_vars namespace nat_lit no_index nofun nomatch \
+    noncomputable nonrec norm_cast_add_elim nosimp notation notation3 obtain omit opaque open over partial \
+    partial_fixpoint postfix prefix private proof_wanted protected public recall recommended_spelling \
+    register_builtin_option register_error_explanation register_grind_attr register_hint register_label_attr \
+    register_linter_set register_option register_parser_alias register_simp_attr register_sym_dsimp \
+    register_sym_simp register_sym_simp_attr register_tactic_tag renaming repeat reprove return run_cmd run_elab \
+    run_meta says scoped seal section set_library_suggestions set_option show show_panel_widgets show_raw_term \
+    show_term show_term_elab simproc simproc_decl sorry stacks structure sudo suffices suppress_compilation syntax \
+    tactic_alt tactic_extension tactic_name tactic_tag termination_by test_extern then theorem theorem_wanted this \
+    throwError throwErrorAt throwNamedError throwNamedErrorAt to to_additive_name_hint to_dual_for \
+    to_dual_insert_cast to_dual_insert_cast_fun to_dual_name_hint trailing_parser try unif_hint universe unless \
+    unlock_limits unsafe unseal unset_option unsuppress_compilation until using variable variables whatsnew where \
+    while with with_annotate_term with_weak_namespace without_expected_type Π Σ λ";
 
 /// A name as Lean reads it.
-fn ident(name: &str) -> String {
-    if LEAN_KEYWORDS.contains(&name) { format!("«{name}»") } else { name.to_string() }
+pub fn ident(name: &str) -> String {
+    if LEAN_KEYWORDS.split(' ').any(|w| w == name) { format!("«{name}»") } else { name.to_string() }
 }
 
 /// A dotted name as Lean reads it, each part on its own.
-fn dotted(name: &str) -> String {
+pub fn dotted(name: &str) -> String {
     name.split('.').map(ident).collect::<Vec<_>>().join(".")
 }
 
 /// The Lean name of a variable of an aggregate – apart from the inputs `i` of a rule.
-fn local(name: &str) -> String {
+pub fn local(name: &str) -> String {
     format!("v_{name}")
 }
 
@@ -1316,6 +1274,12 @@ impl Gen<'_> {
 mod tests {
     use super::*;
     use verkodo_core::analyze;
+
+    #[test]
+    fn quotes_what_lean_reserves() {
+        assert_eq!(["at", "says", "until", "using", "who"].map(ident), ["«at»", "«says»", "«until»", "«using»", "who"]);
+        assert_eq!(dotted("a.stacks.b"), "a.«stacks».b");
+    }
 
     #[test]
     fn exports_variants_bridges_and_transports() {

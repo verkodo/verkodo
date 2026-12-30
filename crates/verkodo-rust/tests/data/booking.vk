@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+module ledger.booking original en
+
+unit party { label en "party" }
+unit account { label en "account" }
+unit currency { label en "currency" }
+
+record posting {
+  label en "line of a booking"
+  field owner : party { label en "whose books" }
+  field account : account { label en "account" }
+  field amount : int { label en "amount in the smallest unit, debit above zero" }
+  field currency : currency { label en "currency" }
+}
+
+norm booking {
+  label en "Double entry"
+  input postings : list posting { label en "lines" }
+
+  rule too_few : bool {
+    label en "fewer than two lines"
+    default count(p in postings) < 2
+  }
+  rule empty_line : bool {
+    label en "a line without an amount"
+    default any(p.amount == 0 for p in postings)
+  }
+  rule balanced : bool {
+    label en "every party's lines add up to zero in every currency"
+    default all(sum(q.amount for q in postings where q.owner == p.owner and q.currency == p.currency) == 0 for p in postings)
+  }
+  rule valid : bool {
+    label en "valid"
+    default balanced
+    unless too_few then false
+    unless empty_line then false
+  }
+}

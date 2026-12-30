@@ -11,6 +11,7 @@ pub use verkodo_core::query::{Found, at, goals_at};
 pub use verkodo_core::{Analysis, EXTENSION, Sources, SymKind, analyze};
 pub use verkodo_lean::ProveOutcome;
 pub use verkodo_render::{goals_hover, lean_hover, symbol_hover};
+pub use verkodo_rust::{Cases, Proved, Width, Written};
 pub use verkodo_syntax::format::{Options as FormatOptions, Style, format, format_with};
 pub use verkodo_syntax::lexer::spaces_for_tabs;
 pub use verkodo_syntax::{Diagnostic, Severity};
@@ -100,6 +101,51 @@ pub fn prove_texts(texts: Vec<(String, String)>, lean_dir: &Path) -> io::Result<
     let analysis = analyze(&sources);
     let outcome = prove(&sources, &analysis, lean_dir)?;
     Ok((sources, outcome))
+}
+
+/// How `rust` writes.
+#[derive(Debug, Clone)]
+pub struct RustOptions {
+    /// How wide whole numbers are.
+    pub width: Width,
+    /// Whether to write tests with the values of the evaluator into a file next to the Rust.
+    pub cases: bool,
+    /// Whether to change nothing and only compare.
+    pub check: bool,
+}
+
+/// Writes the norms Rust can compute into the file `out`, and their tests into `<name>_cases.rs` next to it; also gives
+/// back the files that were different before.
+pub fn rust(
+    sources: &Sources,
+    analysis: &Analysis,
+    out: &Path,
+    options: &RustOptions,
+) -> io::Result<(Written, Vec<PathBuf>)> {
+    let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let cases = options.cases.then(|| format!("{stem}_cases.rs"));
+    let wanted = verkodo_rust::Options { width: options.width, cases: cases.clone() };
+    let written = verkodo_rust::write(sources, analysis, &wanted).map_err(io::Error::other)?;
+    let mut files = vec![(out.to_path_buf(), &written.code)];
+    if let (Some(name), Some(c)) = (cases, &written.cases) {
+        files.push((out.with_file_name(name), &c.code));
+    }
+    let mut changed = Vec::new();
+    for (path, code) in files {
+        if std::fs::read_to_string(&path).is_ok_and(|there| there == *code) {
+            continue;
+        }
+        if !options.check {
+            std::fs::write(&path, code)?;
+        }
+        changed.push(path);
+    }
+    Ok((written, changed))
+}
+
+/// Lets Lean check that the Rust of every rule computes what the norm says.
+pub fn prove_rust(sources: &Sources, analysis: &Analysis, width: Width, lean_dir: &Path) -> io::Result<Proved> {
+    verkodo_rust::prove(sources, analysis, width, lean_dir)
 }
 
 /// Writes the site – a home page, one article per module, one page per path and its assets – into `out`, named

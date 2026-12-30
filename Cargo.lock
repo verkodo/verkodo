@@ -659,12 +659,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "verkodo-rust"
+version = "0.7.0"
+dependencies = [
+ "serde_json",
+ "verkodo-core",
+ "verkodo-lean",
+ "verkodo-syntax",
+]
+
+[[package]]
 name = "verkodo-service"
 version = "0.7.0"
 dependencies = [
  "verkodo-core",
  "verkodo-lean",
  "verkodo-render",
+ "verkodo-rust",
  "verkodo-syntax",
 ]
 

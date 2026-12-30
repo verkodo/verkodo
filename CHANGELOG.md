@@ -8,12 +8,24 @@ here; the commits between their tags say what changed.
 
 ## [Unreleased]
 
+### Added
+
+- **Rust from norms**: `verkodo rust <files> -o rules.rs` writes the norms as one Rust file without dependencies, which
+  looks things up in long lists by index and never computes with a number that does not fit. Next to it come tests with
+  the values of verkodo's own evaluation, and `--prove` lets Lean check for every rule that what the Rust computes is what
+  the norm says. Whole numbers, days, truth values, enumerations, records and lists for now, not amounts of money; what is
+  left out is named with the reason. See [Rust from norms](docs/rust.md).
+- **For programs that build in the crates**: `verkodo-rust` is new; `verkodo-core` has `evaluate_values`, which takes values
+  instead of text, `verkodo-lean` has `check` for a Lean file of one's own.
+
 ### Fixed
 
 - **A norm never computes with a wrong number because one is too large.** A number that did not fit was read as 0,
   rounding could give 0, and comparisons, dates and the way fractions are written could overflow – a wrong result in a
   release build, a panic otherwise. Comparing and writing now work at every size; everything else that does not fit is
   unknown, with the reason. Amounts of everyday size were not affected.
+- **More names work in Lean**: a declaration, input or field called like a word that Lean or Mathlib reserves (`until`,
+  `says`, `using` …) is now written so that Lean reads it as a name.
 
 ## [0.7.0] – 2026-12-28
 

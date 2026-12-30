@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[package]
+name = "verkodo-rust"
+description = "Rust from the norms of verkodo, with indexes, cases to test it and a proof in Lean that it says what the norm says"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords = ["verkodo","lean","formal-methods","codegen","law-as-code"]
+categories = ["mathematics"]
+
+[dependencies]
+verkodo-syntax.workspace = true
+verkodo-core.workspace = true
+verkodo-lean.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// No merge into a protected branch without approvals that count, judged from a log of signed events.
+
+module forge.merge original en
+
+unit person { label en "person" }
+unit key { label en "key" }
+unit commit { label en "commit" }
+
+enum verdict {
+  label en "verdict"
+  value approve { label en "approval" }
+  value changes { label en "changes needed" }
+}
+
+record member {
+  label en "member of the group"
+  field who : person { label en "person" }
+}
+
+record proposal {
+  label en "proposal"
+  field at : int { label en "place in the log" }
+  field author : person { label en "author" }
+  field into : int { label en "target" }
+  field head : commit { label en "first head" }
+}
+
+record move {
+  label en "new head"
+  field at : int { label en "place in the log" }
+  field of : int { label en "proposal" }
+  field who : person { label en "set by" }
+  field head : commit { label en "head" }
+}
+
+record review {
+  label en "review"
+  field at : int { label en "place in the log" }
+  field of : int { label en "proposal" }
+  field who : person { label en "reviewer" }
+  field signed_with : key { label en "key" }
+  field head : commit { label en "reviewed head" }
+  field result : verdict { label en "verdict" }
+}
+
+record withdrawal {
+  label en "withdrawal"
+  field at : int { label en "place in the log" }
+  field review : int { label en "review withdrawn" }
+  field who : person { label en "person" }
+}
+
+record theft {
+  label en "stolen key"
+  field at : int { label en "place in the log" }
+  field stolen : key { label en "key" }
+}
+
+record log {
+  label en "log"
+  field moves : list move { label en "new heads" }
+  field reviews : list review { label en "reviews" }
+  field withdrawals : list withdrawal { label en "withdrawals" }
+  field thefts : list theft { label en "stolen keys" }
+}
+
+record attempt {
+  label en "merge"
+  field now : int { label en "place in the log" }
+  field proposal : proposal { label en "proposal" }
+  field head : commit { label en "head to be merged" }
+}
+
+norm standing {
+  label en "a review counts"
+  input r : review { label en "review" }
+  input m : attempt { label en "merge" }
+  input l : log { label en "log" }
+
+  rule about_this : bool {
+    label en "is about this proposal and exactly this head"
+    default r.of == m.proposal.at and r.head == m.head and m.proposal.at < r.at and r.at < m.now
+  }
+  rule withdrawn : bool {
+    label en "was withdrawn by the same person"
+    default any(w.review == r.at and w.who == r.who and r.at < w.at for w in l.withdrawals where w.at < m.now)
+  }
+  rule key_stolen : bool {
+    label en "is signed with a stolen key"
+    default any(t.stolen == r.signed_with for t in l.thefts where t.at < m.now)
+  }
+  rule counts : bool {
+    label en "counts"
+    default about_this
+    unless withdrawn then false
+    unless key_stolen then false
+  }
+}
+
+norm last_word {
+  label en "the last word of a person"
+  input r : review { label en "review" }
+  input m : attempt { label en "merge" }
+  input l : log { label en "log" }
+
+  rule holds : bool {
+    label en "is the last review of this person that counts"
+    default standing.counts(r = r, m = m, l = l)
+      and all(x.at <= r.at for x in l.reviews where x.of == m.proposal.at and x.who == r.who
+        and standing.counts(r = x, m = m, l = l))
+  }
+}
+
+norm current_head {
+  label en "the current head"
+  input m : attempt { label en "merge" }
+  input l : log { label en "log" }
+
+  rule moved : bool {
+    label en "the author moved the head later"
+    default any(x.of == m.proposal.at and x.who == m.proposal.author and m.proposal.at < x.at
+      for x in l.moves where x.at < m.now)
+  }
+  rule holds : bool {
+    label en "the head is the last one set"
+    default m.proposal.at < m.now and m.head == m.proposal.head
+    unless moved then any(x.head == m.head for x in l.moves
+      where x.of == m.proposal.at and x.who == m.proposal.author and m.proposal.at < x.at and x.at < m.now
+        and all(y.at <= x.at for y in l.moves
+          where y.of == m.proposal.at and y.who == m.proposal.author and y.at < m.now))
+  }
+}
+
+norm merge {
+  label en "merge into the protected branch"
+  input branch : int { label en "protected branch" }
+  input group : list member { label en "group that approves" }
+  input threshold : int { label en "approvals needed" }
+  input author_counts : bool { label en "the author's approval counts" }
+  input m : attempt { label en "merge" }
+  input l : log { label en "log" }
+
+  rule approvals : int {
+    label en "people of the group whose last word is an approval"
+    default count(r in l.reviews where r.of == m.proposal.at and r.result == verdict.approve and any(g.who == r.who for g in group)
+      and (author_counts or r.who != m.proposal.author) and last_word.holds(r = r, m = m, l = l))
+  }
+  rule objection : bool {
+    label en "a person of the group asks for changes"
+    default any(r.of == m.proposal.at and r.result == verdict.changes and any(g.who == r.who for g in group)
+      and last_word.holds(r = r, m = m, l = l) for r in l.reviews)
+  }
+  permission allowed {
+    label en "may be merged"
+    when m.proposal.into == branch and current_head.holds(m = m, l = l) and approvals >= max(1, threshold)
+    unless objection then false
+  }
+}
+
+theorem no_merge_without_approval {
+  label en "no merge without an approval that counts"
+  params lean "(i : merge.Inputs)"
+  statement lean ```
+    merge.allowed i = true →
+      ∃ r ∈ i.l.reviews, r.result = verdict.approve ∧ r.head = i.m.head ∧ r.of = i.m.proposal.at ∧ r.at < i.m.now ∧
+        (∃ g ∈ i.group, g.who = r.who) ∧ (i.author_counts = true ∨ r.who ≠ i.m.proposal.author) ∧
+        standing.withdrawn { r := r, m := i.m, l := i.l } = false ∧
+        standing.key_stolen { r := r, m := i.m, l := i.l } = false
+  ```
+  proof lean ```
+    by
+      intro h
+      have h1 : 1 ≤ merge.approvals i := by
+        unfold merge.allowed at h
+        cases ho : merge.objection i <;> simp [ho] at h
+        omega
+      unfold merge.approvals at h1
+      obtain ⟨r, hr⟩ := List.exists_mem_of_length_pos (Int.natCast_pos.mp (Int.lt_of_lt_of_le Int.one_pos h1))
+      simp only [List.mem_filter, Bool.and_eq_true, beq_iff_eq, List.any_eq_true, Bool.or_eq_true, bne_iff_ne] at hr
+      obtain ⟨hm, ⟨⟨⟨_, ha⟩, hg⟩, hc⟩, hl⟩ := hr
+      unfold last_word.holds at hl
+      simp only [Bool.and_eq_true] at hl
+      have hs := hl.1
+      unfold standing.counts at hs
+      cases hw : standing.withdrawn { r := r, m := i.m, l := i.l } <;> simp [hw] at hs
+      cases hk : standing.key_stolen { r := r, m := i.m, l := i.l } <;> simp [hk] at hs
+      simp only [standing.about_this, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hs
+      exact ⟨r, hm, ha, hs.1.1.2, hs.1.1.1, hs.2, hg, hc, hw, hk⟩
+  ```
+}
+
+theorem objection_blocks {
+  label en "no merge while someone of the group asks for changes"
+  params lean "(i : merge.Inputs)"
+  statement lean "merge.objection i = true → merge.allowed i = false"
+  proof lean "by intro h; simp [merge.allowed, h]"
+}
+
+theorem zero_counts_as_one {
+  label en "a threshold of 0 counts as 1"
+  params lean "(i : merge.Inputs)"
+  statement lean "merge.allowed { i with threshold := 0 } = merge.allowed { i with threshold := 1 }"
+  proof lean "by simp [merge.allowed, merge.approvals, merge.objection]"
+}

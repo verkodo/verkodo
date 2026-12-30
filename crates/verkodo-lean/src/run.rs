@@ -38,19 +38,7 @@ pub fn prove(ws: &Sources, a: &Analysis, lean_dir: &Path) -> io::Result<ProveOut
         let path = lean_dir.join(&rel);
         std::fs::write(&path, &g.code)?;
         let _ = std::fs::remove_file(lean_dir.join(&names_rel));
-        let out = Command::new("lake")
-            .args(["env", "lean", "--run", NAMES_TOOL_FILE, &rel, &names_rel])
-            .current_dir(lean_dir)
-            .output()
-            .map_err(|e| io::Error::new(e.kind(), format!("cannot run `lake` in {}: {e}", lean_dir.display())))?;
-        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let mut messages = parse_messages(&text, &rel);
-        // `names.lean` fails when Lean reported an error: never call a file checked that Lean did not accept.
-        if !out.status.success() && !messages.iter().any(|m| m.error) {
-            let first: Vec<&str> = text.lines().take(3).collect();
-            let text = format!("Lean failed ({}) with no error verkodo could read: {}", out.status, first.join(" / "));
-            messages.push(Message { line: 0, error: true, text });
-        }
+        let (messages, _) = lean(lean_dir, &["env", "lean", "--run", NAMES_TOOL_FILE, &rel, &names_rel], &rel)?;
         apply(ws, a, g, &messages, &path, &mut report, &mut diags);
         if let Ok(jsonl) = std::fs::read_to_string(lean_dir.join(&names_rel)) {
             names_back(a, g, &jsonl, &mut report);
@@ -64,11 +52,40 @@ pub fn prove(ws: &Sources, a: &Analysis, lean_dir: &Path) -> io::Result<ProveOut
     Ok(ProveOutcome { report, diags, files })
 }
 
+/// Lets Lean check `code` as `<lean_dir>/generated/<name>.lean`, without looking for names. Gives back its messages – an
+/// error at least if it did not accept the file – and all it said as one text.
+pub fn check(lean_dir: &Path, name: &str, code: &str) -> io::Result<(Vec<Message>, String)> {
+    let rel = format!("generated/{name}.lean");
+    std::fs::create_dir_all(lean_dir.join("generated"))?;
+    std::fs::write(lean_dir.join(&rel), code)?;
+    lean(lean_dir, &["env", "lean", &rel], &rel)
+}
+
+/// Runs `lake` and reads what Lean says about the file `rel`.
+fn lean(lean_dir: &Path, args: &[&str], rel: &str) -> io::Result<(Vec<Message>, String)> {
+    let out = Command::new("lake")
+        .args(args)
+        .current_dir(lean_dir)
+        .output()
+        .map_err(|e| io::Error::new(e.kind(), format!("cannot run `lake` in {}: {e}", lean_dir.display())))?;
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let mut messages = parse_messages(&text, rel);
+    // Lean fails when it reported an error: never call a file checked that Lean did not accept.
+    if !out.status.success() && !messages.iter().any(|m| m.error) {
+        let first: Vec<&str> = text.lines().take(3).collect();
+        let text = format!("Lean failed ({}) with no error verkodo could read: {}", out.status, first.join(" / "));
+        messages.push(Message { line: 0, error: true, text });
+    }
+    Ok((messages, text))
+}
+
+/// Something Lean said about a file.
 #[derive(Debug, PartialEq)]
-struct Message {
-    line: usize,
-    error: bool,
-    text: String,
+pub struct Message {
+    /// The line of the file, from 1; 0 if Lean named none.
+    pub line: usize,
+    pub error: bool,
+    pub text: String,
 }
 
 /// Lean prints `file:line:col: error: text`, continued on following lines; newer versions tag some messages with a

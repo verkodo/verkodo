@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+module test.uses original en
+norm fn {
+  label en "Uses another module"
+  input all : list test.types.trip { label en "trips" }
+  input one : test.types.trip { label en "one" }
+  input extra : int { label en "extra" }
+  rule sum_up : int { label en "sum" default test.types.self.total(trips = all, first = one, limit = extra + 1, until = one.at + 1) + test.types.self.twice }
+  rule all_fine : bool { label en "fine" default all(test.types.self.fine(trips = all, first = t, limit = extra, until = one.at) for t in all) }
+}

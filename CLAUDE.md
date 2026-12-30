@@ -23,13 +23,14 @@ Next: OPEN.
 | `crates/verkodo-syntax` | lexer, parser, syntax tree, diagnostics of the language |
 | `crates/verkodo-core` | the domain, no I/O: stable ids, knowledge graph, references (also inside Lean formulas), types of the legal profile, checks of paths, versions, translations, exact evaluation of norms |
 | `crates/verkodo-lean` | export to Lean 4, checked by `names.lean` through `lake env lean --run`; Lean's messages and resolved names back onto the `.vk` source |
+| `crates/verkodo-rust` | norms as Rust: one small form (`ir.rs`) gives the Rust, its tests with the evaluator's values and the Lean model with the proof that it is the norm; `rt.rs` and `rt.lean` are what every written file brings along – a change to one needs the same in the other |
 | `crates/verkodo-render` | one content, each format a feature: `html` (pages with nested hover cards and Lean's verdict), `typst` (a path as a document for PDF: links and an appendix instead of hover), `markdown` (hover in editors); LaTeX planned |
 | `crates/verkodo-lsp` | the language server: LSP over stdio, JSON-RPC of its own (`rpc.rs`), the protocol's types as JSON; Lean on save in a thread |
 | `crates/verkodo-wasm` | verkodo in the browser for the web editor: core and renderer compiled to WebAssembly, JSON through a buffer, no wasm-bindgen; the only crate that may use `unsafe` – for `#[unsafe(no_mangle)]` on its exports |
 | `crates/verkodo-service` | the service layer: every command and query (reading files, Lean, rendering, formatting, hover: `knowledge`); the **only** layer the interfaces – and IDEs – use |
 | `crates/verkodo-api` | HTTP/JSON with axum, described in OpenAPI by utoipa: `GET /api/v1/lean`, `POST /api/v1/prove` (Lean for the web editor when `serve --lean <dir>`) |
 | `crates/verkodo-web` | the web editor, built by `pnpm build` into `crates/verkodo-web/web` (ignored by git, part of the crate) and served around the API: CSP with a nonce per page |
-| `crates/verkodo` | the command line: `check`, `graph`, `prove`, `render`, `pdf`, `fmt`, `eval`, `translations`, `lsp`, `serve`, `openapi`, `licenses` |
+| `crates/verkodo` | the command line: `check`, `graph`, `prove`, `render`, `pdf`, `fmt`, `eval`, `rust`, `translations`, `lsp`, `serve`, `openapi`, `licenses` |
 | `examples/` | example knowledge: a slice of Analysis I (with a French translation), a simplified § 19 UStG, the scale of § 32a EStG (CC BY 4.0) |
 | `lean/` | the Lean project (Lean 4, Mathlib, pinned); `lake exe cache get` there once; generated files in `lean/generated/` |
 | `web/` | the web app: the editor (CodeMirror 6, verkodo as WebAssembly – `pnpm wasm` builds it); Vite, Svelte 5, TypeScript; types from `api/openapi.json` (openapi-typescript), the client from `@kernoid/sdk/openapi`; `pnpm build:pages` builds it static, without Lean, for verkodo.dev/editor/ (`.github/workflows/pages.yml`) |

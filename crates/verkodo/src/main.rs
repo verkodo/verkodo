@@ -103,6 +103,28 @@ commands! {
             #[arg(long)]
             json: bool,
         },
+        /// Writes norms as Rust, with tests that compare it with verkodo's own evaluation – for programs that need the rules.
+        Rust {
+            #[arg(flatten)]
+            input: Input,
+            /// The file to write; the tests go to `<name>_cases.rs` next to it.
+            #[arg(long, short = 'o', required)]
+            out: PathBuf,
+            /// The type of whole numbers: `i64` or `i128`.
+            #[arg(long, default = "i64")]
+            int: String,
+            /// Writes no tests.
+            #[arg(long)]
+            no_cases: bool,
+            /// Changes nothing; names the files that would change and fails if there are any.
+            #[arg(long)]
+            check: bool,
+            /// Lets Lean check that the Rust of every rule computes what the norm says.
+            #[arg(long)]
+            prove: bool,
+            #[arg(flatten)]
+            lean: Lean,
+        },
         /// How far each language of the translation files is: texts translated of those written, and which are missing.
         Translations {
             #[arg(flatten)]
@@ -200,6 +222,13 @@ fn main() -> Result<ExitCode> {
                 Ok(())
             })
         }
+        Command::Rust { input, out, int, no_cases, check, prove, lean } => {
+            let Some(width) = knowledge::Width::parse(&int) else {
+                bail!("no type `{int}` for whole numbers – `i64` or `i128`")
+            };
+            let options = knowledge::RustOptions { width, cases: !no_cases, check };
+            rust(&input.paths, &out, &options, prove.then_some(lean.dir.as_path()))
+        }
         Command::Translations { input, missing } => knowledge_command(&input.paths, None, |sources, analysis, _| {
             let coverage = analysis.coverage(sources);
             if coverage.is_empty() {
@@ -284,6 +313,43 @@ const LICENSES: &str = include_str!("../licenses.txt");
 fn licenses() -> String {
     // Without a build of web/ there is nothing of it in the program either.
     verkodo_web::licenses().map_or(LICENSES.to_owned(), |web| format!("{LICENSES}{}\n{web}", "-".repeat(80)))
+}
+
+/// `verkodo rust`: the norms of the paths as Rust, and on request the proof that it computes what they say.
+fn rust(paths: &[PathBuf], out: &Path, options: &knowledge::RustOptions, lean: Option<&Path>) -> Result<ExitCode> {
+    let mut failed = false;
+    let done = knowledge_command(paths, None, |sources, analysis, _| {
+        if sources.diags.iter().chain(&analysis.diags).any(|d| d.severity == Severity::Error) {
+            eprintln!("no Rust written: fix the errors first");
+            return Ok(());
+        }
+        let (written, changed) = knowledge::rust(sources, analysis, out, options)?;
+        for d in &written.diags {
+            eprintln!("{}", sources.format(d));
+        }
+        for file in &changed {
+            eprintln!("{} {}", if options.check { "would change" } else { "wrote" }, file.display());
+        }
+        failed |= options.check && !changed.is_empty();
+        eprintln!("Rust: {} rules", written.rules);
+        if let Some(c) = &written.cases {
+            eprintln!("tests: {} cases, {} of {} small changes to the rules noticed", c.count, c.noticed, c.changes);
+            for change in &c.unnoticed {
+                eprintln!("  not noticed: {change}");
+            }
+        }
+        if let Some(dir) = lean {
+            eprintln!("checking with Lean in {} …", dir.display());
+            let proved = knowledge::prove_rust(sources, analysis, options.width, dir)?;
+            for (rule, why) in &proved.failed {
+                eprintln!("no proof for `{}`: {}", analysis.symbols[*rule].id, why.lines().next().unwrap_or_default());
+            }
+            eprintln!("Lean: {} rules proved to be the norm's, {} not", proved.proved.len(), proved.failed.len());
+            failed |= !proved.failed.is_empty();
+        }
+        Ok(())
+    })?;
+    Ok(if failed { ExitCode::FAILURE } else { done })
 }
 
 /// `verkodo fmt`: every `.vk` file of the paths in the way of writing asked for.
@@ -385,7 +451,7 @@ mod tests {
     }
 
     /// Every command, option and default is there and read as it was written down; the cases are what verkodo 0.6.1,
-    /// built with clap, read.
+    /// built with clap, read, and those of the commands that came later.
     #[test]
     fn reads_its_arguments() {
         let differences = kernoid_runtime::cli::differences::<Cli>(

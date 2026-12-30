@@ -14,7 +14,7 @@ The documentation is at [verkodo.dev](https://verkodo.dev/), the web editor at [
 
 | Path | What |
 |---|---|
-| [crates/](crates/) | the Rust core: `verkodo-syntax` (the language), `-core` (the knowledge graph), `-lean` (the bridge to Lean 4), `-render` (HTML, Typst, Markdown – each a feature), `-service` (every command and query – what the command line, the language server, the API and IDEs build on), `-lsp` (the language server), `-api` (HTTP/JSON), `-web` (the web editor, built in), `verkodo` (the command line) |
+| [crates/](crates/) | the Rust core: `verkodo-syntax` (the language), `-core` (the knowledge graph), `-lean` (the bridge to Lean 4), `-rust` (norms as Rust, with proof), `-render` (HTML, Typst, Markdown – each a feature), `-service` (every command and query – what the command line, the language server, the API and IDEs build on), `-lsp` (the language server), `-api` (HTTP/JSON), `-web` (the web editor, built in), `verkodo` (the command line) |
 | [examples/](examples/) | a slice of Analysis I, a simplified § 19 UStG and the income tax scale of § 32a EStG (not legal or tax advice) |
 | [lean/](lean/) | the Lean project the generated files are checked in |
 | [web/](web/) | the web app – an editor for `.vk` files that checks in the browser (WebAssembly), embedded into the binary |
@@ -33,6 +33,7 @@ cargo run -- check examples              # parse, resolve and check
 cargo run -- graph examples              # every declaration and what it refers to
 cargo run -- prove examples              # Lean checks definitions, bridges and proofs
 cargo run -- eval examples --norm estg.p32a.income_tax --set taxable_income=40000   # a norm for given inputs
+cargo run -- rust crates/verkodo-rust/tests/data/booking.vk -o booking.rs   # a norm as Rust, with tests (docs/rust.md)
 cargo run -- render examples -o out --lang de --prove   # a site: articles, paths, search, nested hover, Lean's verdict
 cargo run -- pdf examples --path guide -o out --prove  # a path as PDF through Typst; every term links to its explanation
 cargo run -- lsp                         # the language server for editors (docs/editors.md)

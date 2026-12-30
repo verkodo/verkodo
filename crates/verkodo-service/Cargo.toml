@@ -16,6 +16,7 @@ verkodo-core.workspace = true
 verkodo-syntax.workspace = true
 verkodo-lean.workspace = true
 verkodo-render.workspace = true
+verkodo-rust.workspace = true
 
 [lints]
 workspace = true

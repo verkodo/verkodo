@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+module test.types original en
+// Everything the Rust can say, in one place.
+unit km { label en "kilometres" }
+enum type { label en "kind" value car { label en "car" } value bike { label en "bike" } value on_foot { label en "on foot" } }
+record trip {
+  label en "trip"
+  field at : date { label en "day" }
+  field match : type { label en "kind" }
+  field way : km { label en "way" }
+  field n : int { label en "times" }
+  field paid : bool { label en "paid" }
+}
+norm self {
+  label en "trips"
+  input trips : list trip { label en "trips" }
+  input first : trip { label en "first" }
+  input limit : int { label en "limit" }
+  input until : date { label en "until" }
+  constant base : int = 3 { label en "base" }
+  constant twice : int = base * 2 - 1 { label en "twice" }
+  constant longest : km = 40 km { label en "longest" }
+  rule rate : int {
+    label en "rate"
+    by first.match
+    car: 30
+    bike: twice + 1
+    otherwise: 0
+  }
+  rule step : int {
+    label en "step"
+    by limit
+    up to 1: -1
+    up to twice: limit * limit
+    otherwise: 7
+  }
+  rule way : km { label en "way" default sum(t.way for t in trips where t.at <= until and not t.paid) }
+  rule often : int { label en "often" default sum(t.n * step for t in trips) }
+  rule weighted : km { label en "weighted" default sum(t.way * t.n for t in trips where t.match == first.match) }
+  rule many : int { label en "many" default count(t in trips where t.n + 1 > limit) }
+  rule some_day : bool { label en "some day" default any(t.at + t.n == until or t.match != type.car for t in trips) }
+  rule each : bool { label en "each" default all(div(t.n, limit) >= 0 for t in trips where t.way <= longest) }
+  rule same_day : bool { label en "same day" default all(count(u in trips where u.at == t.at and u.n - t.n < 2) <= 2 for t in trips) }
+  rule days : int { label en "days" default until - first.at }
+  rule later : date { label en "later" default first.at + max(rate, step, 2) - min(limit, 3) }
+  rule rest : int { label en "rest" default mod(abs(limit - 5), 3) + (if first.paid then -limit else rate) }
+  rule total : int { label en "total" default rate + step * rate - days unless many > 2 then often unless each and some_day then rest }
+  rule fine : bool { label en "fine" default not (total < 0) and (days >= 0 or first.paid == each) and way < longest + weighted }
+}
