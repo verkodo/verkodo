@@ -38,6 +38,8 @@ here; the commits between their tags say what changed.
   `says`, `using` …) is now written so that Lean reads it as a name.
 - **Fields of records are shown**: a site, a PDF and the hover in editors named only the record, so `owner.age >= owner.limit`
   read "Owner ≥ Owner". It is "Owner ▸ Age ≥ Owner ▸ Limit" now, each part a link. What was computed and proved was right.
+- **Pages of a site no longer scroll sideways**: long names under "Builds on" and "Used in" are broken into lines, and so
+  are addresses and names of Lean that are wider than a phone.
 - **`(if c then 1 else 0.5)` works in Lean**: the whole number becomes a fraction like the other.
 
 ## [0.7.0] – 2026-12-28

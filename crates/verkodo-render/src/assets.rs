@@ -153,6 +153,9 @@ a.icon { text-decoration: none; display: inline-flex; align-items: center; justi
 .rail li a.on { border-left-color: var(--titan); color: var(--text); }
 
 /* pieces of an article */
+/* addresses and names of Lean can be wider than a phone; broken only where nothing else fits */
+main { overflow-wrap: break-word; }
+main h2 { min-width: 0; }
 .crumbs { font-size: 13px; color: var(--faint); margin-bottom: 4px; }
 .crumbs a { color: var(--faint); text-decoration: none; }
 .crumbs a:hover { color: var(--text); }
@@ -161,6 +164,8 @@ a.icon { text-decoration: none; display: inline-flex; align-items: center; justi
 .chip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 1; padding: 4px 8px;
   border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--panel);
   white-space: nowrap; text-decoration: none; }
+/* names of declarations can be whole sentences; one line stays as high as any other chip */
+.links .chip { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; padding: 2px 8px; border-radius: 12px; }
 a.chip:hover { border-color: var(--titan); color: var(--text); }
 .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, var(--line)); }
 .chip.open { color: var(--open); border-color: color-mix(in srgb, var(--open) 40%, var(--line)); }
