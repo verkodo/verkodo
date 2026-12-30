@@ -11,7 +11,7 @@ pub use verkodo_core::query::{Found, at, goals_at};
 pub use verkodo_core::{Analysis, EXTENSION, Sources, SymKind, analyze};
 pub use verkodo_lean::ProveOutcome;
 pub use verkodo_render::{goals_hover, lean_hover, symbol_hover};
-pub use verkodo_rust::{Cases, Proved, Width, Written};
+pub use verkodo_rust::{Cases, Key, Proved, Width, Written};
 pub use verkodo_syntax::format::{Options as FormatOptions, Style, format, format_with};
 pub use verkodo_syntax::lexer::spaces_for_tabs;
 pub use verkodo_syntax::{Diagnostic, Severity};
@@ -108,6 +108,8 @@ pub fn prove_texts(texts: Vec<(String, String)>, lean_dir: &Path) -> io::Result<
 pub struct RustOptions {
     /// How wide whole numbers are.
     pub width: Width,
+    /// Units that only name things, with the type Rust holds for them.
+    pub keys: Vec<(String, Key)>,
     /// Whether to write tests with the values of the evaluator into a file next to the Rust.
     pub cases: bool,
     /// Whether to change nothing and only compare.
@@ -124,7 +126,7 @@ pub fn rust(
 ) -> io::Result<(Written, Vec<PathBuf>)> {
     let stem = out.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
     let cases = options.cases.then(|| format!("{stem}_cases.rs"));
-    let wanted = verkodo_rust::Options { width: options.width, cases: cases.clone() };
+    let wanted = verkodo_rust::Options { width: options.width, keys: options.keys.clone(), cases: cases.clone() };
     let written = verkodo_rust::write(sources, analysis, &wanted).map_err(io::Error::other)?;
     let mut files = vec![(out.to_path_buf(), &written.code)];
     if let (Some(name), Some(c)) = (cases, &written.cases) {

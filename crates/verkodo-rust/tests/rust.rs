@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use verkodo_core::{Analysis, Sources, analyze};
-use verkodo_rust::{Options, Width, Written, write};
+use verkodo_rust::{Key, Options, Width, Written, write};
 
 fn read(sources: &[(&str, &str)]) -> (Sources, Analysis) {
     let ws = Sources::from_sources(sources.iter().map(|(n, s)| (n.to_string(), s.to_string())).collect());
@@ -16,7 +16,7 @@ fn read(sources: &[(&str, &str)]) -> (Sources, Analysis) {
 
 fn written(sources: &[(&str, &str)], width: Width) -> Written {
     let (ws, a) = read(sources);
-    write(&ws, &a, &Options { width, cases: Some("written_cases.rs".into()) }).unwrap()
+    write(&ws, &a, &Options { width, keys: vec![], cases: Some("written_cases.rs".into()) }).unwrap()
 }
 
 fn run(command: &mut Command) -> (bool, String) {
@@ -45,6 +45,7 @@ fn passes(name: &str, w: &Written, more: Option<&Path>) {
 const MERGE: (&str, &str) = ("merge.vk", include_str!("data/merge.vk"));
 const BOOKING: (&str, &str) = ("booking.vk", include_str!("data/booking.vk"));
 const TYPES: (&str, &str) = ("types.vk", include_str!("data/types.vk"));
+const MONEY: (&str, &str) = ("money.vk", include_str!("data/money.vk"));
 const USES: (&str, &str) = ("uses.vk", include_str!("data/uses.vk"));
 
 #[test]
@@ -76,6 +77,31 @@ fn every_kind_of_expression_and_two_modules() {
 }
 
 #[test]
+fn fractions_money_rounding_and_dates() {
+    for width in [Width::I64, Width::I128] {
+        let w = written(&[MONEY], width);
+        assert!(w.diags.is_empty(), "{:?}", w.diags);
+        passes(&format!("money-{}", width.name()), &w, None);
+    }
+}
+
+#[test]
+fn units_that_only_name_things() {
+    let (ws, a) = read(&[MERGE]);
+    let keys = |k: &[(&str, &str)]| k.iter().map(|(n, t)| (n.to_string(), Key::parse(t).unwrap())).collect();
+    let all = keys(&[("person", "u128"), ("forge.merge.key", "[u8; 32]"), ("commit", "[u8;32]")]);
+    let w = write(&ws, &a, &Options { width: Width::I64, keys: all, cases: Some("written_cases.rs".into()) }).unwrap();
+    assert!(w.code.contains("pub struct Commit(pub [u8; 32]);"), "{}", w.code);
+    passes("keys", &w, None);
+
+    let (ws, a) = read(&[TYPES]);
+    let of = |name: &str| write(&ws, &a, &Options { width: Width::I64, keys: keys(&[(name, "u64")]), cases: None });
+    assert_eq!(of("km").unwrap_err(), "`km` cannot be a key: `test.types.self.longest` writes one as a number");
+    assert_eq!(of("mile").unwrap_err(), "no units are called `mile`");
+    assert_eq!(["u8", "[u8; 4]", "String", "[u8; x]"].map(Key::parse), [None; 4]);
+}
+
+#[test]
 fn the_same_sources_give_the_same_files() {
     let (one, two) = (written(&[BOOKING], Width::I64), written(&[BOOKING], Width::I64));
     assert_eq!(one.code, two.code);
@@ -86,17 +112,18 @@ fn the_same_sources_give_the_same_files() {
 fn says_what_it_leaves_out_and_why() {
     let norm = "module m original en
         norm whole { label en \"w\" input n : int { label en \"n\" } rule twice : int { label en \"t\" default n * 2 } }
-        norm part { label en \"p\" input m : money { label en \"m\" } rule half : money { label en \"h\" default m / 2 } }
+        unit km { label en \"km\" }
+        norm part { label en \"p\" input m : km { label en \"m\" } rule half : km { label en \"h\" default m / 2 } }
         norm user { label en \"u\" input n : int { label en \"n\" }
-          rule big : bool { label en \"b\" default part.half(m = 3 EUR) > 1 EUR }
+          rule big : bool { label en \"b\" default part.half(m = 3 km) > 1 km }
           rule small : bool { label en \"s\" default n < 1 } }";
     let (ws, a) = read(&[("m.vk", norm)]);
-    let w = write(&ws, &a, &Options { width: Width::I64, cases: None }).unwrap();
+    let w = write(&ws, &a, &Options { width: Width::I64, keys: vec![], cases: None }).unwrap();
     assert_eq!(w.rules, 2);
     let said: Vec<&str> = w.diags.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(said.len(), 2, "{said:?}");
     assert!(
-        said[0].starts_with("`m.part.half` is not written as Rust: its input `m` is `money`, a fraction"),
+        said[0].starts_with("`m.part.half` is not written as Rust: it divides or rounds an amount of a unit"),
         "{said:?}"
     );
     assert!(said[1].contains("it uses `half`"), "{said:?}");
@@ -108,7 +135,7 @@ fn a_number_too_wide_is_an_error() {
         norm n { label en \"n\" input x : int { label en \"x\" }
           rule r : bool { label en \"r\" default x < 9_223_372_036_854_775_808 } }";
     let (ws, a) = read(&[("m.vk", norm)]);
-    let with = |width| write(&ws, &a, &Options { width, cases: None });
+    let with = |width| write(&ws, &a, &Options { width, keys: vec![], cases: None });
     assert_eq!(with(Width::I64).unwrap_err(), "`m.n.r`: 9223372036854775808 does not fit into i64");
     assert!(with(Width::I128).is_ok());
 }

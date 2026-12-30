@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 /// Why a rule has no value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
-    /// A number does not fit into `Int`.
+    /// A number does not fit into `Int`, or a fraction not into two `i128`.
     TooLarge,
     DivisionByZero,
 }
@@ -27,24 +27,267 @@ impl std::error::Error for Error {}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Date(pub Int);
 
-pub fn add(a: Int, b: Int) -> Result<Int, Error> {
-    a.checked_add(b).ok_or(Error::TooLarge)
+/// An exact fraction in lowest terms, above and below the line an `i128`; numbers and percentages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fraction {
+    num: i128,
+    den: i128,
 }
 
-pub fn sub(a: Int, b: Int) -> Result<Int, Error> {
-    a.checked_sub(b).ok_or(Error::TooLarge)
+/// An amount of money in euros, exact: a third of a cent is one too, until the rules round it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Money(pub Fraction);
+
+impl Money {
+    pub fn cents(n: i128) -> Money {
+        let g = gcd(n, 100);
+        Money(Fraction { num: n / g, den: 100 / g })
+    }
+
+    /// The amount in cents; none if there are fractions of a cent, or if it is too large.
+    pub fn as_cents(self) -> Option<i128> {
+        if 100 % self.0.den == 0 { self.0.num.checked_mul(100 / self.0.den) } else { None }
+    }
 }
 
-pub fn mul(a: Int, b: Int) -> Result<Int, Error> {
-    a.checked_mul(b).ok_or(Error::TooLarge)
+/// The greatest common divisor of a number and one above zero.
+fn gcd(a: i128, b: i128) -> i128 {
+    let (mut a, mut b) = (a.unsigned_abs(), b.unsigned_abs());
+    while a != 0 {
+        (a, b) = (b % a, a);
+    }
+    // It divides `b`, so it fits.
+    b as i128
 }
 
-pub fn neg(a: Int) -> Result<Int, Error> {
-    a.checked_neg().ok_or(Error::TooLarge)
+impl Fraction {
+    /// `num / den`, in any terms.
+    pub fn new(num: i128, den: i128) -> Result<Fraction, Error> {
+        ratio(Fraction { num, den: 1 }, Fraction { num: den, den: 1 })
+    }
+
+    pub const fn int(n: Int) -> Fraction {
+        Fraction { num: n as i128, den: 1 }
+    }
+
+    /// `num / den`, already in lowest terms and `den` above zero, as verkodo writes it.
+    pub(super) const fn lowest(num: i128, den: i128) -> Fraction {
+        Fraction { num, den }
+    }
+
+    /// The numerator in lowest terms; it has the sign.
+    pub fn num(self) -> i128 {
+        self.num
+    }
+
+    /// The denominator in lowest terms, above zero.
+    pub fn den(self) -> i128 {
+        self.den
+    }
 }
 
-pub fn abs(a: Int) -> Result<Int, Error> {
-    a.checked_abs().ok_or(Error::TooLarge)
+impl Ord for Fraction {
+    /// Exactly and without a product that may not fit: by the whole parts, then by what is left of each, turned over.
+    fn cmp(&self, o: &Fraction) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        if self.den == o.den {
+            return self.num.cmp(&o.num);
+        }
+        let (mut a, mut b) = ((self.num, self.den), (o.num, o.den));
+        loop {
+            let whole = a.0.div_euclid(a.1).cmp(&b.0.div_euclid(b.1));
+            if whole != Equal {
+                return whole;
+            }
+            match (a.0.rem_euclid(a.1), b.0.rem_euclid(b.1)) {
+                (0, 0) => return Equal,
+                (0, _) => return Less,
+                (_, 0) => return Greater,
+                (x, y) => (a, b) = ((b.1, y), (a.1, x)),
+            }
+        }
+    }
+}
+
+impl PartialOrd for Fraction {
+    fn partial_cmp(&self, o: &Fraction) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+/// What is computed with: `Int` and `Fraction`. What does not fit is `None`.
+pub trait Number: Copy {
+    const ZERO: Self;
+    fn plus(self, o: Self) -> Option<Self>;
+    fn times(self, o: Self) -> Option<Self>;
+    fn minus(self, o: Self) -> Option<Self>;
+    fn size(self) -> Option<Self>;
+}
+
+impl Number for Int {
+    const ZERO: Int = 0;
+    fn plus(self, o: Int) -> Option<Int> {
+        self.checked_add(o)
+    }
+    fn times(self, o: Int) -> Option<Int> {
+        self.checked_mul(o)
+    }
+    fn minus(self, o: Int) -> Option<Int> {
+        self.checked_sub(o)
+    }
+    fn size(self) -> Option<Int> {
+        self.checked_abs()
+    }
+}
+
+impl Number for Fraction {
+    const ZERO: Fraction = Fraction::int(0);
+    fn plus(self, o: Fraction) -> Option<Fraction> {
+        let g = gcd(self.den, o.den);
+        let num = self.num.checked_mul(o.den / g)?.checked_add(o.num.checked_mul(self.den / g)?)?;
+        // Only what the denominators share can still be divided out.
+        let h = gcd(num, g);
+        Some(Fraction { num: num / h, den: (self.den / h).checked_mul(o.den / g)? })
+    }
+    fn times(self, o: Fraction) -> Option<Fraction> {
+        let (g, h) = (gcd(self.num, o.den), gcd(o.num, self.den));
+        Some(Fraction {
+            num: (self.num / g).checked_mul(o.num / h)?,
+            den: (self.den / h).checked_mul(o.den / g)?,
+        })
+    }
+    fn minus(self, o: Fraction) -> Option<Fraction> {
+        self.plus(Fraction { num: o.num.checked_neg()?, den: o.den })
+    }
+    fn size(self) -> Option<Fraction> {
+        Some(Fraction { num: self.num.checked_abs()?, den: self.den })
+    }
+}
+
+pub fn add<N: Number>(a: N, b: N) -> Result<N, Error> {
+    a.plus(b).ok_or(Error::TooLarge)
+}
+
+pub fn sub<N: Number>(a: N, b: N) -> Result<N, Error> {
+    a.minus(b).ok_or(Error::TooLarge)
+}
+
+pub fn mul<N: Number>(a: N, b: N) -> Result<N, Error> {
+    a.times(b).ok_or(Error::TooLarge)
+}
+
+pub fn neg<N: Number>(a: N) -> Result<N, Error> {
+    sub(N::ZERO, a)
+}
+
+pub fn abs<N: Number>(a: N) -> Result<N, Error> {
+    a.size().ok_or(Error::TooLarge)
+}
+
+/// `a / b`, exactly.
+pub fn ratio(a: Fraction, b: Fraction) -> Result<Fraction, Error> {
+    if b.num == 0 {
+        return Err(Error::DivisionByZero);
+    }
+    let over = if b.num > 0 { Some((b.den, b.num)) } else { b.den.checked_neg().zip(b.num.checked_neg()) };
+    let (num, den) = over.ok_or(Error::TooLarge)?;
+    mul(a, Fraction { num, den })
+}
+
+/// `n` times the step `u`, where `n` is made from `x / u`.
+fn step(x: Fraction, u: Fraction, n: impl Fn(Fraction) -> Option<i128>) -> Result<Fraction, Error> {
+    let num = n(ratio(x, u)?).ok_or(Error::TooLarge)?;
+    mul(Fraction { num, den: 1 }, u)
+}
+
+/// The next multiple of `u` below.
+pub fn round_down(x: Fraction, u: Fraction) -> Result<Fraction, Error> {
+    step(x, u, |q| Some(q.num.div_euclid(q.den)))
+}
+
+/// The next multiple of `u` above.
+pub fn round_up(x: Fraction, u: Fraction) -> Result<Fraction, Error> {
+    step(x, u, |q| q.num.div_euclid(q.den).checked_add(i128::from(q.num.rem_euclid(q.den) != 0)))
+}
+
+/// The nearest multiple of `u`, halves away from zero.
+pub fn round(x: Fraction, u: Fraction) -> Result<Fraction, Error> {
+    let nearest = |q: Fraction| {
+        let rest = q.num.rem_euclid(q.den);
+        q.num.div_euclid(q.den).checked_add(i128::from(rest >= q.den - rest))
+    };
+    if x.num >= 0 {
+        step(x, u, nearest)
+    } else {
+        step(x, u, |q| nearest(Fraction { num: q.num.checked_neg()?, den: q.den })?.checked_neg())
+    }
+}
+
+/// A day, a year or a number of months that dates are computed with: about 2.7 billion years around 1970.
+fn day_in_range(n: Int) -> Result<Int, Error> {
+    if (-1_000_000_000_000..=1_000_000_000_000).contains(&n) { Ok(n) } else { Err(Error::TooLarge) }
+}
+
+/// Year, month and day of a day (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").
+fn civil(n: Int) -> Result<(Int, Int, Int), Error> {
+    let z = day_in_range(n)? + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    Ok((yoe + era * 400 + Int::from(m <= 2), m, doy - (153 * mp + 2) / 5 + 1))
+}
+
+pub fn year(n: Int) -> Result<Int, Error> {
+    Ok(civil(n)?.0)
+}
+
+pub fn quarter(n: Int) -> Result<Int, Error> {
+    Ok((civil(n)?.1 - 1) / 3 + 1)
+}
+
+pub fn month(n: Int) -> Result<Int, Error> {
+    Ok(civil(n)?.1)
+}
+
+/// The day of the month.
+pub fn day(n: Int) -> Result<Int, Error> {
+    Ok(civil(n)?.2)
+}
+
+/// 1 Monday … 7 Sunday.
+pub fn weekday(n: Int) -> Result<Int, Error> {
+    Ok((day_in_range(n)? + 3).rem_euclid(7) + 1)
+}
+
+/// The day of a date, counting on past the end of a month or year.
+pub fn date(y: Int, m: Int, d: Int) -> Result<Int, Error> {
+    let (y, m, d) = (day_in_range(y)?, day_in_range(m)?, day_in_range(d)?);
+    let (y, m) = (y + (m - 1).div_euclid(12), (m - 1).rem_euclid(12) + 1);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5;
+    let first = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    day_in_range(first + d - 1)
+}
+
+/// The last day of a month.
+pub fn last_day(y: Int, m: Int) -> Result<Int, Error> {
+    Ok(date(y, add(m, 1)?, 1)? - 1)
+}
+
+/// So many months later: the same day of the month, or the last where the month is shorter.
+pub fn add_months(n: Int, months: Int) -> Result<Int, Error> {
+    let (y, m, d) = civil(n)?;
+    let m = add(m, months)?;
+    Ok(std::cmp::min(date(y, m, d)?, last_day(y, m)?))
+}
+
+pub fn add_years(n: Int, years: Int) -> Result<Int, Error> {
+    add_months(n, mul(years, 12)?)
 }
 
 /// The quotient whose remainder is never negative.
@@ -91,12 +334,12 @@ pub fn try_count<T>(rows: impl Iterator<Item = T>, keep: impl Fn(T) -> Result<bo
 }
 
 /// Adds up from the first element to the last; every sum on the way has to fit.
-pub fn try_sum<T: Copy>(
+pub fn try_sum<T: Copy, N: Number>(
     rows: impl Iterator<Item = T>,
     keep: impl Fn(T) -> Result<bool, Error>,
-    value: impl Fn(T) -> Result<Int, Error>,
-) -> Result<Int, Error> {
-    let mut sum = 0;
+    value: impl Fn(T) -> Result<N, Error>,
+) -> Result<N, Error> {
+    let mut sum = N::ZERO;
     for row in rows {
         if keep(row)? {
             sum = add(sum, value(row)?)?;

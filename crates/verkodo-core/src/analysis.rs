@@ -1076,6 +1076,8 @@ impl Analysis {
 
     fn expr_kind(&mut self, file: usize, e: &Expr, scopes: &[&str], owner: usize) -> Ty {
         match &e.kind {
+            // Only a whole number may become an `int`: `n * 0.5` is none.
+            ExprKind::Number(n) if n.contains('.') => Ty::Decimal,
             ExprKind::Number(_) => Ty::Num,
             ExprKind::Percent(_) => Ty::Decimal,
             ExprKind::Money(_, unit) => {
@@ -2106,6 +2108,16 @@ document d { url "ftp://x" section "https://x/" retrieved "6.11.2026" }"#;
         assert_eq!(e.len(), 2, "{e:?}");
         assert!(e[0].contains("expected bool, found number"));
         assert!(e[1].contains("write amounts with their unit"));
+    }
+
+    #[test]
+    fn a_fraction_is_no_whole_number() {
+        let (_, a) = run(
+            "module m\nnorm n {\n input x : int\n rule half : int = x * 0.5\n rule good : decimal = x * 0.5 + 1\n rule quotient : int = div(1.5, 1)\n}",
+        );
+        let e = messages(&a, Severity::Error);
+        assert_eq!(e.len(), 2, "{e:?}");
+        assert!(e[0].contains("expected int, found decimal"), "{e:?}");
     }
 
     #[test]

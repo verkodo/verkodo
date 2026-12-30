@@ -41,6 +41,16 @@ impl Rat {
         Rat { num: n, den: 1 }
     }
 
+    /// The numerator, in lowest terms; it carries the sign.
+    pub fn num(self) -> i128 {
+        self.num
+    }
+
+    /// The denominator, in lowest terms and above zero.
+    pub fn den(self) -> i128 {
+        self.den
+    }
+
     /// `12_345.67` (underscores allowed) exactly; `None` if it is not a number (see `is_number`) or too large.
     pub fn parse(s: &str) -> Option<Rat> {
         let s = s.replace('_', "");
@@ -266,6 +276,19 @@ fn steps(mut ev: Eval, norm: usize) -> Vec<Step> {
     };
     steps.sort_by_key(|s| (order(s), a.symbols[s.sym].span.start));
     steps
+}
+
+/// The value of one rule for given inputs, where the values of others are known already.
+pub fn evaluate_rule(
+    ws: &Sources,
+    a: &Analysis,
+    rule: usize,
+    inputs: HashMap<usize, Value>,
+    known: HashMap<usize, Value>,
+) -> Value {
+    let mut eval = Eval::new(ws, a, None, inputs);
+    eval.memo = known;
+    eval.member(rule)
 }
 
 /// Reads an input of a built-in type as typed in: `true`/`false` (also `ja`/`nein`), a number (`40000.99`, also

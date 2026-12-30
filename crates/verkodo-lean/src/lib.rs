@@ -7,5 +7,5 @@
 mod export;
 mod run;
 
-pub use export::{Generated, dotted, export, ident, local};
+pub use export::{Generated, dotted, export, fractional, ident, local};
 pub use run::{Message, ProveOutcome, check, prove};

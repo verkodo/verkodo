@@ -113,6 +113,9 @@ commands! {
             /// The type of whole numbers: `i64` or `i128`.
             #[arg(long, default = "i64")]
             int: String,
+            /// A unit that only names things, as `<unit>=<type>`: `u64`, `u128` or `[u8; 32]`.
+            #[arg(long)]
+            key: Vec<String>,
             /// Writes no tests.
             #[arg(long)]
             no_cases: bool,
@@ -222,11 +225,18 @@ fn main() -> Result<ExitCode> {
                 Ok(())
             })
         }
-        Command::Rust { input, out, int, no_cases, check, prove, lean } => {
+        Command::Rust { input, out, int, key, no_cases, check, prove, lean } => {
             let Some(width) = knowledge::Width::parse(&int) else {
                 bail!("no type `{int}` for whole numbers – `i64` or `i128`")
             };
-            let options = knowledge::RustOptions { width, cases: !no_cases, check };
+            let mut keys = Vec::new();
+            for k in &key {
+                match k.split_once('=').map(|(unit, t)| (unit, knowledge::Key::parse(t))) {
+                    Some((unit, Some(t))) => keys.push((unit.trim().to_string(), t)),
+                    _ => bail!("`{k}` is no key – `<unit>=u64`, `<unit>=u128` or `<unit>=[u8; 32]`"),
+                }
+            }
+            let options = knowledge::RustOptions { width, keys, cases: !no_cases, check };
             rust(&input.paths, &out, &options, prove.then_some(lean.dir.as_path()))
         }
         Command::Translations { input, missing } => knowledge_command(&input.paths, None, |sources, analysis, _| {

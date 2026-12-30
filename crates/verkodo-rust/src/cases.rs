@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value as Json;
 use verkodo_core::date::{day_number, from_day_number};
-use verkodo_core::eval::{Value, evaluate_values, parse_value};
+use verkodo_core::eval::{Rat, Value, evaluate_rule, evaluate_values, parse_value};
 use verkodo_core::types::Ty;
 use verkodo_core::{Analysis, Loc, Sources};
 use verkodo_syntax::Span;
@@ -20,18 +20,22 @@ use verkodo_syntax::ast::{BinOp, Expr, ExprKind, Item, MemberKind, RowKey, UnOp}
 use crate::Cases;
 use crate::ir::{Kind, Program, fields, short, values};
 use crate::lean::reachable;
-use crate::rust::{Printer, camel, ident, module};
+use crate::rust::{Printer, camel, fraction, ident, module};
 
 /// So many candidates in a row without anything new end the search for a norm.
 const PATIENCE: usize = 1500;
 /// At most so many candidates for a norm.
 const TRIES: usize = 12_000;
+/// About so many expressions are computed for a norm: the more rules and changes, the fewer candidates are tried.
+const WORK: usize = 40_000_000;
 /// Cases kept only because their results are new, beyond those that notice a change.
 const EXTRA: usize = 24;
 
 type Inputs = BTreeMap<String, Json>;
-/// Of a norm: its test, the number of cases, and each change with whether it is noticed.
-type Outcome = (String, usize, Vec<(String, bool)>);
+/// Of a norm: its cases, the changes they notice, and those they do not.
+type Outcome = (Found, Vec<Change>, Vec<Change>);
+/// A norm, and the changes to look for cases for.
+type Job = (usize, Vec<Change>);
 
 pub fn write(ws: &Sources, a: &Analysis, program: &Program, printer: &Printer) -> Cases {
     let mut out = Cases {
@@ -46,14 +50,88 @@ pub fn write(ws: &Sources, a: &Analysis, program: &Program, printer: &Printer) -
         noticed: 0,
         unnoticed: Vec::new(),
     };
-    let mut seen = HashSet::new();
-    let jobs: Vec<(usize, Vec<usize>)> = program
-        .norms()
-        .into_iter()
-        .map(|n| (n, program.rules.iter().filter(|r| r.norm == n && !r.constant).map(|r| r.sym).collect()))
-        .filter(|(_, rules): &(usize, Vec<usize>)| !rules.is_empty())
+    let rules_of = |n: usize| -> Vec<usize> {
+        program.rules.iter().filter(|r| r.norm == n && !r.constant).map(|r| r.sym).collect()
+    };
+    let norms: Vec<usize> = program.norms().into_iter().filter(|&n| !rules_of(n).is_empty()).collect();
+    let search = |n: usize| Search::new(a, program, printer, n, rules_of(n));
+    // Each norm with the changes to its own rules, and to constants that only it uses …
+    let jobs = norms.iter().map(|&n| (n, own_changes(ws, a, program, &rules_of(n), n))).collect();
+    let mut found: BTreeMap<usize, Found> = BTreeMap::new();
+    let (mut noticed, mut open): (Vec<Change>, Vec<Change>) = (Vec::new(), Vec::new());
+    for (n, (cases, yes, no)) in run_all(ws, jobs, &search, EXTRA) {
+        found.insert(n, cases);
+        noticed.extend(yes);
+        open.extend(no);
+    }
+    // … then what no case noticed there, with the norms that use the rule.
+    let jobs = norms
+        .iter()
+        .map(|&n| {
+            let used = reachable(program, rules_of(n));
+            let left = open.iter().filter(|c| a.parent(c.rule) != Some(n) && used.contains(&c.rule));
+            (n, left.cloned().collect::<Vec<_>>())
+        })
+        .filter(|(_, left)| !left.is_empty())
         .collect();
-    // Each norm on its own, several at a time; put together in the order of the source.
+    for (n, (cases, yes, _)) in run_all(ws, jobs, &search, 0) {
+        found.entry(n).or_default().extend(cases);
+        noticed.extend(yes);
+    }
+    // The same constant may have been tried with several norms.
+    let noticed: BTreeSet<String> = noticed.into_iter().map(|c| c.what).collect();
+    let open: BTreeSet<String> = open.into_iter().map(|c| c.what).filter(|c| !noticed.contains(c)).collect();
+    for (n, cases) in &found {
+        out.count += cases.len();
+        out.code += &search(*n).test(cases);
+    }
+    (out.changes, out.noticed) = (noticed.len() + open.len(), noticed.len());
+    out.unnoticed = open.into_iter().collect();
+    out
+}
+
+/// How many expressions a rule computes when the other rules of its norm are known; those of other norms are not.
+fn cost(program: &Program, rule: usize, memo: &mut HashMap<usize, usize>) -> usize {
+    if let Some(&n) = memo.get(&rule) {
+        return n;
+    }
+    let (mut n, mut others) = (0, Vec::new());
+    if let Some(r) = program.rule(rule) {
+        r.body.visit(&mut |e| {
+            n += 1;
+            if let Kind::Apply(s, _) = &e.kind {
+                others.push(*s);
+            }
+        });
+    }
+    for s in others {
+        let norm = program.rule(s).map(|r| r.norm);
+        let same = reachable(program, [s]).into_iter().filter(|&x| program.rule(x).map(|r| r.norm) == norm);
+        n += same.collect::<Vec<_>>().into_iter().map(|x| cost(program, x, memo)).sum::<usize>();
+    }
+    memo.insert(rule, n);
+    n
+}
+
+/// The changes to the rules of a norm. What another norm says is tested with that norm – but for its constants that
+/// only this one uses.
+fn own_changes(ws: &Sources, a: &Analysis, program: &Program, rules: &[usize], norm: usize) -> Vec<Change> {
+    let tested_there = |s: usize| {
+        let others = program.rules.iter().filter(|r| a.parent(r.sym) == a.parent(s) && !r.constant).map(|r| r.sym);
+        reachable(program, others).contains(&s)
+    };
+    let used = reachable(program, rules.iter().copied());
+    let own = used.into_iter().filter(|&s| a.parent(s) == Some(norm) || !tested_there(s));
+    own.flat_map(|s| changes(ws, a, s)).collect()
+}
+
+/// Looks for cases for several norms at a time; the results in the order of the source.
+fn run_all<'a>(
+    ws: &Sources,
+    jobs: Vec<Job>,
+    search: &(dyn Fn(usize) -> Search<'a> + Sync),
+    extra: usize,
+) -> BTreeMap<usize, Outcome> {
     let next = AtomicUsize::new(0);
     let results: Mutex<BTreeMap<usize, Outcome>> = Mutex::default();
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, jobs.len().max(1));
@@ -61,11 +139,8 @@ pub fn write(ws: &Sources, a: &Analysis, program: &Program, printer: &Printer) -
         for _ in 0..threads {
             scope.spawn(|| {
                 let mut own = Sources { files: Vec::new(), asts: ws.asts.clone(), diags: Vec::new() };
-                while let Some((norm, rules)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut search = Search::new(a, program, printer, *norm, rules.clone(), ws);
-                    let changes = std::mem::take(&mut search.changes);
-                    let (found, left) = search.run(&mut own, changes);
-                    let outcome = (search.test(&found), found.len(), left);
+                while let Some((norm, changes)) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let outcome = search(*norm).run(&mut own, changes.clone(), extra);
                     if let Ok(mut all) = results.lock() {
                         all.insert(*norm, outcome);
                     }
@@ -73,28 +148,13 @@ pub fn write(ws: &Sources, a: &Analysis, program: &Program, printer: &Printer) -
             });
         }
     });
-    for (code, count, left) in results.into_inner().unwrap_or_default().into_values() {
-        // A change to a rule used by several norms counts once, and is noticed if one of them does.
-        for (change, noticed) in left {
-            if noticed {
-                if seen.insert((change.clone(), true)) {
-                    out.noticed += 1;
-                }
-            } else {
-                seen.insert((change, false));
-            }
-        }
-        out.count += count;
-        out.code += &code;
-    }
-    let all: BTreeSet<&String> = seen.iter().map(|(c, _)| c).collect();
-    out.changes = all.len();
-    out.unnoticed = all.into_iter().filter(|c| !seen.contains(&((*c).clone(), true))).cloned().collect();
-    out
+    results.into_inner().unwrap_or_default()
 }
 
 /// A change to a rule: what it says, and the member as it is with the change.
+#[derive(Clone)]
 struct Change {
+    rule: usize,
     what: String,
     at: (usize, usize, usize),
     kind: MemberKind,
@@ -108,27 +168,25 @@ struct Search<'a> {
     rules: Vec<usize>,
     inputs: Vec<(String, Ty)>,
     numbers: Vec<i128>,
+    /// Fractions and amounts of money, as they are typed in.
+    fractions: Vec<String>,
     days: Vec<i64>,
     random: u64,
-    changes: Vec<Change>,
 }
 
 type Found = Vec<(Inputs, Vec<Value>)>;
 
 impl<'a> Search<'a> {
-    fn new(
-        a: &'a Analysis,
-        program: &'a Program,
-        printer: &'a Printer<'a>,
-        norm: usize,
-        rules: Vec<usize>,
-        ws: &Sources,
-    ) -> Self {
+    fn new(a: &'a Analysis, program: &'a Program, printer: &'a Printer<'a>, norm: usize, rules: Vec<usize>) -> Self {
         let mut numbers = BTreeSet::from([0, 1, 2, 3, 4]);
         let mut days = BTreeSet::new();
+        let mut fractions: BTreeSet<String> = ["0", "1", "-1", "0.5", "33.33", "1000.01"].map(String::from).into();
         let used = reachable(program, rules.iter().copied());
         for r in program.rules.iter().filter(|r| used.contains(&r.sym)) {
             r.body.visit(&mut |e| {
+                if let Kind::Fraction(n, _) = &e.kind {
+                    fractions.extend(near(*n));
+                }
                 if let Kind::Number(n) = e.kind {
                     match (e.ty, i64::try_from(n)) {
                         (Ty::Date, Ok(d)) => days.extend([d - 1, d, d + 1]),
@@ -140,7 +198,6 @@ impl<'a> Search<'a> {
         if days.is_empty() {
             days.extend((0..4).map(|n| day_number("2026-02-27").unwrap_or_default() + n));
         }
-        let changes = used.iter().flat_map(|&s| changes(ws, a, s)).collect();
         let inputs = printer.inputs(norm).iter().map(|&i| (short(a, i).to_string(), printer.ty_of(i))).collect();
         // Not random at all: the same norm, the same cases.
         let random = a.symbols[norm]
@@ -155,9 +212,9 @@ impl<'a> Search<'a> {
             rules,
             inputs,
             numbers: numbers.into_iter().collect(),
+            fractions: fractions.into_iter().collect(),
             days: days.into_iter().collect(),
             random: random | 1,
-            changes,
         }
     }
 
@@ -180,19 +237,23 @@ impl<'a> Search<'a> {
             .collect()
     }
 
-    /// Looks for cases; also says of each change whether a case notices it.
-    fn run(&mut self, ws: &mut Sources, changes: Vec<Change>) -> (Found, Vec<(String, bool)>) {
+    /// Looks for cases, at most `most` that notice no change; also says which changes they notice.
+    fn run(&mut self, ws: &mut Sources, changes: Vec<Change>, most: usize) -> Outcome {
         let mut open = changes;
         let mut done = Vec::new();
         let mut pool: Vec<Inputs> = Vec::new();
         let mut found = Found::new();
         let mut known: HashSet<String> = HashSet::new();
-        let (mut extra, mut idle) = (0, 0);
+        let (mut extra, mut idle, mut work) = (0, 0, 0);
+        let mut memo = HashMap::new();
+        let costs: HashMap<usize, usize> = self.rules.iter().map(|&s| (s, cost(self.program, s, &mut memo))).collect();
+        let all: usize = costs.values().sum();
         for n in 0..TRIES {
-            if idle > PATIENCE || (open.is_empty() && idle > PATIENCE / 10) {
+            if idle > PATIENCE || work > WORK || (open.is_empty() && idle > PATIENCE / 10) {
                 break;
             }
             idle += 1;
+            work += all + open.iter().map(|c| costs.get(&c.rule).copied().unwrap_or(all)).sum::<usize>();
             let mut case = if n < 40 || self.below(12) == 0 {
                 let inputs = self.inputs.clone();
                 inputs.into_iter().map(|(name, t)| (name, self.make(t))).collect::<Inputs>()
@@ -217,12 +278,21 @@ impl<'a> Search<'a> {
             let mut still = Vec::new();
             for mut c in open {
                 swap(ws, &mut c);
-                let other = self.results(ws, &given);
+                // A rule of the norm is asked for itself, so nothing that follows from it has to be computed again.
+                let same = match self.rules.iter().position(|r| *r == c.rule) {
+                    Some(n) => {
+                        let mut others: HashMap<usize, Value> =
+                            self.rules.iter().copied().zip(results.iter().cloned()).collect();
+                        others.remove(&c.rule);
+                        evaluate_rule(ws, self.a, c.rule, given.clone(), others) == results[n]
+                    }
+                    None => self.results(ws, &given).as_ref() == Some(&results),
+                };
                 swap(ws, &mut c);
-                if other.as_ref() == Some(&results) {
+                if same {
                     still.push(c);
                 } else {
-                    done.push((c.what, true));
+                    done.push(c);
                 }
             }
             open = still;
@@ -233,13 +303,12 @@ impl<'a> Search<'a> {
             } else if pool.is_empty() {
                 pool.push(case.clone());
             }
-            if notices || (new && extra < EXTRA) {
+            if notices || (new && extra < most) {
                 extra += usize::from(!notices);
                 found.push((case, results));
             }
         }
-        done.extend(open.into_iter().map(|c| (c.what, false)));
-        (found, done)
+        (found, done, open)
     }
 
     fn make(&mut self, t: Ty) -> Json {
@@ -263,6 +332,10 @@ impl<'a> Search<'a> {
             Ty::List(r) => {
                 let n = self.below(4);
                 Json::Array((0..n).map(|_| self.make(Ty::Record(r))).collect())
+            }
+            Ty::Money | Ty::Decimal if self.below(4) > 0 => {
+                let n = self.below(self.fractions.len());
+                Json::String(self.fractions[n].clone())
             }
             _ => {
                 let n = self.below(self.numbers.len());
@@ -381,6 +454,8 @@ impl<'a> Search<'a> {
             Ty::Enum(s) | Ty::Quantity(s) | Ty::Record(s) => path(s),
             Ty::List(s) => format!("rt::List<{}>", path(s)),
             Ty::Date => "rt::Date".into(),
+            Ty::Money => "rt::Money".into(),
+            Ty::Decimal => "rt::Fraction".into(),
             _ => "rt::Int".into(),
         }
     }
@@ -402,10 +477,19 @@ impl<'a> Search<'a> {
                 format!("vec![{}].into()", items.join(", "))
             }
             (Ty::Enum(_), Json::String(s)) => format!("{}::{}", self.ty(t), camel(s)),
-            (Ty::Quantity(_), Json::String(s)) => format!("{}({s})", self.ty(t)),
+            (Ty::Quantity(u), Json::String(s)) => format!("{}({})", self.ty(t), self.amount(u, s)),
             (Ty::Date, Json::String(s)) => format!("rt::Date({})", day_number(s).unwrap_or_default()),
+            (Ty::Money | Ty::Decimal, Json::String(s)) => fractional(Rat::parse(s).unwrap_or(Rat::int(0)), t),
             (_, Json::String(s)) => s.clone(),
             (_, v) => v.to_string(),
+        }
+    }
+
+    /// An amount of a unit, or the key that stands for it.
+    fn amount(&self, unit: usize, n: &str) -> String {
+        match (self.printer.keys.get(&unit), n.parse()) {
+            (Some(key), Ok(n)) => key.literal(n),
+            _ => n.to_string(),
         }
     }
 
@@ -413,10 +497,32 @@ impl<'a> Search<'a> {
         match (v, t) {
             (Value::Enum(_), _) => format!("{}::{}", self.ty(t), camel(&v.show(self.a))),
             (Value::Date(d), _) => format!("rt::Date({d})"),
-            (_, Ty::Quantity(_)) => format!("{}({v})", self.ty(t)),
+            (_, Ty::Quantity(u)) => format!("{}({})", self.ty(t), self.amount(u, &v.to_string())),
+            (Value::Num(n), Ty::Money | Ty::Decimal) => fractional(*n, t),
             _ => v.to_string(),
         }
     }
+}
+
+fn fractional(n: Rat, t: Ty) -> String {
+    let n = format!("rt::Fraction::{}", fraction(n));
+    if t == Ty::Money { format!("rt::Money({n})") } else { n }
+}
+
+/// A number and some close to it, as decimals; nothing if it is none, like a third.
+fn near(n: Rat) -> Vec<String> {
+    let Some(digits) = (0..=9u32).find(|d| 10i128.pow(*d) % n.den() == 0) else { return Vec::new() };
+    let digits = digits.max(2);
+    let one = 10i128.pow(digits);
+    let Some(units) = n.num().checked_mul(one / n.den()) else { return Vec::new() };
+    [-one, -1, 0, 1, one / 2, one]
+        .into_iter()
+        .filter_map(|d| units.checked_add(d))
+        .map(|n| {
+            let (sign, n) = (if n < 0 { "-" } else { "" }, n.unsigned_abs());
+            format!("{sign}{}.{:0width$}", n / one.unsigned_abs(), n % one.unsigned_abs(), width = digits as usize)
+        })
+        .collect()
 }
 
 /// Puts a change into the sources, or takes it out again.
@@ -436,7 +542,7 @@ fn changes(ws: &Sources, a: &Analysis, rule: usize) -> Vec<Change> {
     let mut add = |(span, what): (Span, String), kind: MemberKind| {
         let (line, col) = ws.files[file].line_col(span.start);
         let what = format!("{}:{line}:{col}: {what} (`{id}`)", ws.files[file].path);
-        out.push(Change { what, at: (file, item, member), kind });
+        out.push(Change { rule, what, at: (file, item, member), kind });
     };
     match &n.members[member].kind {
         MemberKind::Constant(e) => {
@@ -470,6 +576,16 @@ fn changes(ws: &Sources, a: &Analysis, rule: usize) -> Vec<Change> {
         _ => {}
     }
     out
+}
+
+/// A number with one more in its last digit.
+fn more(n: &str) -> Option<String> {
+    let n = n.replace('_', "");
+    let after = n.split_once('.').map_or(0, |(_, f)| f.len());
+    let all = (n.replace('.', "").parse::<i128>().ok()? + 1).to_string();
+    let all = format!("{all:0>width$}", width = after + 1);
+    let (whole, rest) = all.split_at(all.len() - after);
+    Some(if after == 0 { whole.to_string() } else { format!("{whole}.{rest}") })
 }
 
 /// An expression with one small change, in every way there is.
@@ -513,12 +629,23 @@ fn variants(e: &Expr) -> Vec<((Span, String), Expr)> {
                     out.push(((y.span, "condition dropped".into()), (**x).clone()));
                     out.push(((x.span, "condition dropped".into()), (**y).clone()));
                 }
-                BinOp::Mul | BinOp::Div => {}
+                BinOp::Mul => other(BinOp::Div, "`/`"),
+                BinOp::Div => other(BinOp::Mul, "`*`"),
             }
         }
         ExprKind::Number(n) => {
-            if let Ok(x) = n.replace('_', "").parse::<i128>() {
-                out.push(((e.span, format!("{} instead", x + 1)), with(ExprKind::Number((x + 1).to_string()))));
+            if let Some(x) = more(n) {
+                out.push(((e.span, format!("{x} instead")), with(ExprKind::Number(x))));
+            }
+        }
+        ExprKind::Percent(n) => {
+            if let Some(x) = more(n) {
+                out.push(((e.span, format!("{x} % instead")), with(ExprKind::Percent(x))));
+            }
+        }
+        ExprKind::Money(n, unit) => {
+            if let Some(x) = more(n) {
+                out.push(((e.span, format!("{x} instead")), with(ExprKind::Money(x, unit.clone()))));
             }
         }
         ExprKind::If(c, x, y) => {
@@ -533,6 +660,20 @@ fn variants(e: &Expr) -> Vec<((Span, String), Expr)> {
                     args[n] = x;
                     ExprKind::Call(p.clone(), args)
                 });
+            }
+            let other = match p.joined().as_str() {
+                "min" => "max",
+                "max" => "min",
+                "round" => "round_down",
+                "round_down" => "round_up",
+                "round_up" => "round",
+                _ => "",
+            };
+            if let ([_], false) = (&p.segments[..], other.is_empty()) {
+                let mut q = p.clone();
+                q.segments[0].text = other.into();
+                let to = with(ExprKind::Call(q, args.clone()));
+                out.push(((e.span, format!("`{other}` instead")), to));
             }
         }
         ExprKind::Apply(p, args) => {

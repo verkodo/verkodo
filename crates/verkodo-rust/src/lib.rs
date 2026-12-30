@@ -14,7 +14,7 @@ mod rust;
 use std::io;
 use std::path::Path;
 
-use verkodo_core::{Analysis, Sources};
+use verkodo_core::{Analysis, Sources, SymKind};
 use verkodo_syntax::Diagnostic;
 
 /// How wide a whole number (`int`) is in Rust.
@@ -38,6 +38,48 @@ impl Width {
 
     fn holds(self, n: i128) -> bool {
         self == Width::I128 || i64::try_from(n).is_ok()
+    }
+}
+
+/// What Rust holds for a unit that only names things, such as people or commits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    U64,
+    U128,
+    Bytes(usize),
+}
+
+impl Key {
+    /// `u64`, `u128` or `[u8; 32]`, with at least 8 bytes.
+    pub fn parse(name: &str) -> Option<Key> {
+        match name.replace(' ', "").as_str() {
+            "u64" => Some(Key::U64),
+            "u128" => Some(Key::U128),
+            bytes => {
+                let n = bytes.strip_prefix("[u8;")?.strip_suffix(']')?.parse().ok()?;
+                (8..=1024).contains(&n).then_some(Key::Bytes(n))
+            }
+        }
+    }
+
+    fn name(self) -> String {
+        match self {
+            Key::U64 => "u64".into(),
+            Key::U128 => "u128".into(),
+            Key::Bytes(n) => format!("[u8; {n}]"),
+        }
+    }
+
+    /// The key a case has for a number, another one for each.
+    fn literal(self, n: i64) -> String {
+        match self {
+            Key::U64 | Key::U128 => n.cast_unsigned().to_string(),
+            Key::Bytes(len) => {
+                let mut all = n.to_le_bytes().to_vec();
+                all.resize(len, 0);
+                format!("{all:?}")
+            }
+        }
     }
 }
 
@@ -70,6 +112,8 @@ pub struct Cases {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub width: Width,
+    /// Units that are keys: the unit's id, or its last part where that is clear, and the type.
+    pub keys: Vec<(String, Key)>,
     /// The name of the file with the cases, next to the Rust; without it, no cases.
     pub cases: Option<String>,
 }
@@ -100,6 +144,19 @@ pub fn write(ws: &Sources, a: &Analysis, options: &Options) -> Result<Written, S
         }
     }
     let mut printer = rust::Printer::new(ws, a, &program, options.width);
+    for (name, key) in &options.keys {
+        let units: Vec<usize> = (0..a.symbols.len())
+            .filter(|&s| a.symbols[s].kind == SymKind::Unit)
+            .filter(|&s| a.symbols[s].id == *name || ir::short(a, s) == name)
+            .collect();
+        let [unit] = units[..] else {
+            return Err(format!("{} units are called `{name}`", if units.is_empty() { "no" } else { "several" }));
+        };
+        if let Some((rule, why)) = ir::computed_with(&program, unit) {
+            return Err(format!("`{name}` cannot be a key: `{}` {why}", a.symbols[rule].id));
+        }
+        printer.keys.insert(unit, *key);
+    }
     let code = printer.file(options.cases.as_deref())?;
     let cases = options.cases.is_some().then(|| cases::write(ws, a, &program, &printer));
     Ok(Written { code, cases, diags, rules: program.rules.len() })

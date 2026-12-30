@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+module test.money original en
+// Fractions, amounts of money, rounding and dates in one place.
+unit km { label en "kilometres" }
+enum rate { label en "rate" value full { label en "full" } value reduced { label en "reduced" } value none { label en "none" } }
+record line {
+  label en "line"
+  field net : money { label en "net" }
+  field rate : rate { label en "rate" }
+  field share : decimal { label en "share" }
+  field pieces : int { label en "pieces" }
+}
+norm share_of {
+  label en "Rate"
+  input kind : rate { label en "kind" }
+  rule percent : decimal {
+    label en "percent"
+    by kind
+    full: 19 %
+    reduced: 7 %
+    otherwise: 0
+  }
+}
+norm invoice {
+  label en "Invoice"
+  input lines : list line { label en "lines" }
+  input way : km { label en "way" }
+  input paid : money { label en "paid" }
+  input factor : decimal { label en "factor" }
+  input since : date { label en "since" }
+  input months : int { label en "months" }
+  constant per_km : money = 0.30 EUR { label en "per km" }
+  constant longest : km = 40 km { label en "longest" }
+  constant third : decimal = 1 / 3 { label en "a third" }
+  rule net : money { label en "net" default sum(l.net * l.pieces for l in lines where l.share > 0.5) }
+  rule tax : money { label en "tax" default round(sum(l.net * share_of.percent(kind = l.rate) for l in lines), 0.01 EUR) }
+  rule down : money { label en "down" default round_down(net / 7, 1 EUR) + round_up(net * third, 0.05 EUR) }
+  rule travel : money { label en "travel" default per_km * (way / 1 km) + min(paid, 10 EUR) }
+  rule mean : decimal { label en "mean" default if count(l in lines) > 0 then sum(l.share for l in lines) / count(l in lines) else -1 }
+  rule quota : decimal { label en "quota" default net / (paid + 1 EUR) unless paid == -1 EUR then 2 }
+  rule near : decimal { label en "near" default round(factor * 2 + months, 0.1) - abs(factor) }
+  rule scale : money {
+    label en "scale"
+    by paid
+    up to 100 EUR: 0 EUR
+    up to 1_000.50 EUR: (paid - 100 EUR) * 14.5 %
+    otherwise: max(0.42 * paid - 200 EUR, 0 EUR)
+  }
+  rule whole : bool { label en "whole" default months <= factor and (way < longest or factor != months) }
+  rule same_rate : bool { label en "same rate" default all(sum(m.net for m in lines where m.rate == l.rate) >= 0 EUR for l in lines) }
+  rule until : date { label en "until" default add_months(since, months) - 1 }
+  rule end_of_year : date { label en "end of the year" default date(year(since), 12, 31) }
+  rule dates : int { label en "dates" default day(until) + month(until) * 100 + quarter(until) + weekday(until) - (last_day(year(since), 2) - since) }
+  rule later : bool { label en "later" default add_years(since, 1) > end_of_year }
+  rule total : money { label en "total" default net + tax - paid unless later and not whole then -travel }
+}

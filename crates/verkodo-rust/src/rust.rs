@@ -7,8 +7,9 @@ use verkodo_core::types::Ty;
 use verkodo_core::{Analysis, Sources, SymKind};
 use verkodo_syntax::ast::BinOp;
 
-use crate::Width;
 use crate::ir::{Arith, Ex, Kind, Program, Rows, fields, short, values};
+use crate::{Key, Width};
+use verkodo_core::eval::Rat;
 
 /// What every file brings along (`rt.rs`), without its licence line.
 const RT: &str = include_str!("rt.rs");
@@ -46,11 +47,18 @@ pub fn module(name: &str) -> String {
     ident(&name.replace('.', "_"))
 }
 
+/// A fraction in lowest terms, after `rt::Fraction::`.
+pub fn fraction(n: Rat) -> String {
+    if n.den() == 1 { format!("int({})", n.num()) } else { format!("lowest({}, {})", n.num(), n.den()) }
+}
+
 pub struct Printer<'a> {
     pub a: &'a Analysis,
     pub ws: &'a Sources,
     pub program: &'a Program,
     pub width: Width,
+    /// The units that are keys.
+    pub keys: HashMap<usize, Key>,
     /// Whether what refers to other modules is written from inside a norm (two levels down) or a module.
     in_norm: bool,
     /// The module of verkodo written.
@@ -79,7 +87,7 @@ impl<'a> Printer<'a> {
             });
         }
         let kept = asked.into_iter().filter(|(_, n)| *n > 1).map(|(s, _)| s).collect();
-        Printer { a, ws, program, width, in_norm: false, file: 0, kept }
+        Printer { a, ws, program, width, keys: HashMap::new(), in_norm: false, file: 0, kept }
     }
 
     /// The whole file; `cases` is the file next to it with the cases, if there is one.
@@ -171,6 +179,8 @@ impl<'a> Printer<'a> {
         match t {
             Ty::Bool => "bool".into(),
             Ty::Date => self.rt("Date"),
+            Ty::Money => self.rt("Money"),
+            Ty::Decimal => self.rt("Fraction"),
             Ty::Enum(s) | Ty::Quantity(s) | Ty::Record(s) => self.path(s, camel(short(self.a, s))),
             Ty::List(s) => format!("{}<{}>", self.rt("List"), self.path(s, camel(short(self.a, s)))),
             _ => self.rt("Int"),
@@ -205,7 +215,10 @@ impl<'a> Printer<'a> {
             out += &self.doc(t, "    ");
             let scalar = "    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]\n";
             match a.symbols[t].kind {
-                SymKind::Unit => out += &format!("{scalar}    pub struct {name}(pub {});\n\n", self.rt("Int")),
+                SymKind::Unit => {
+                    let of = self.keys.get(&t).map_or_else(|| self.rt("Int"), |k| k.name());
+                    out += &format!("{scalar}    pub struct {name}(pub {of});\n\n");
+                }
                 SymKind::Enum => {
                     out += &format!("{}    pub enum {name} {{\n", scalar.replace(" PartialOrd, Ord,", ""));
                     for v in values(a, t) {
@@ -384,8 +397,9 @@ impl<'a> Printer<'a> {
     fn raw(&self, e: &Ex, at: usize) -> String {
         match &e.kind {
             Kind::Number(n) => n.to_string(),
-            Kind::Arith(..) | Kind::Neg(_) | Kind::Abs(_) | Kind::Sum(..) => self.computed(e, at),
-            _ if matches!(e.ty, Ty::Quantity(_) | Ty::Date) => format!("{}.0", self.at(e, ATOM, at)),
+            Kind::Fraction(n, _) => format!("{}::{}", self.rt("Fraction"), fraction(*n)),
+            Kind::Arith(..) | Kind::Neg(_) | Kind::Abs(_) | Kind::Sum(..) | Kind::Date(..) => self.computed(e, at),
+            _ if matches!(e.ty, Ty::Quantity(_) | Ty::Date | Ty::Money) => format!("{}.0", self.at(e, ATOM, at)),
             _ => self.at(e, 0, at),
         }
     }
@@ -400,8 +414,16 @@ impl<'a> Printer<'a> {
                     Arith::Mul => "mul",
                     Arith::Div => "div",
                     Arith::Mod => "rem",
+                    Arith::Ratio => "ratio",
+                    Arith::RoundDown => "round_down",
+                    Arith::RoundUp => "round_up",
+                    Arith::Round => "round",
                 };
                 format!("{}({}, {})?", self.rt(f), self.raw(x, at), self.raw(y, at))
+            }
+            Kind::Date(name, args) => {
+                let args: Vec<String> = args.iter().map(|x| self.raw(x, at)).collect();
+                format!("{}({})?", self.rt(name), args.join(", "))
             }
             Kind::Neg(x) => format!("{}({})?", self.rt("neg"), self.raw(x, at)),
             Kind::Abs(x) => format!("{}({})?", self.rt("abs"), self.raw(x, at)),
@@ -416,7 +438,7 @@ impl<'a> Printer<'a> {
 
     fn wrap(&self, t: Ty, n: String) -> String {
         match t {
-            Ty::Quantity(_) | Ty::Date => format!("{}({n})", self.ty(t)),
+            Ty::Quantity(_) | Ty::Date | Ty::Money => format!("{}({n})", self.ty(t)),
             _ => n,
         }
     }
@@ -492,6 +514,8 @@ impl<'a> Printer<'a> {
             }
             Kind::Field(..) => (self.place(e, at), ATOM),
             Kind::Number(n) => (self.wrap(e.ty, n.to_string()), if *n < 0 { PREFIX } else { ATOM }),
+            Kind::Fraction(..) => (self.wrap(e.ty, self.raw(e, at)), ATOM),
+            Kind::Cast(x) => (format!("{}::int({})", self.rt("Fraction"), self.raw(x, at)), ATOM),
             Kind::Bool(b) => (b.to_string(), ATOM),
             Kind::Value(s) => {
                 let en = self.a.parent(*s).unwrap_or_default();
@@ -520,7 +544,7 @@ impl<'a> Printer<'a> {
                 };
                 (format!("{} {op} {}", self.at(x, COMPARE + 1, at), self.at(y, COMPARE + 1, at)), COMPARE)
             }
-            Kind::Arith(..) | Kind::Neg(_) | Kind::Abs(_) | Kind::Sum(..) => {
+            Kind::Arith(..) | Kind::Neg(_) | Kind::Abs(_) | Kind::Sum(..) | Kind::Date(..) => {
                 (self.wrap(e.ty, self.computed(e, at)), ATOM)
             }
             Kind::Least(x, y) => (format!("std::cmp::min({}, {})", self.at(x, 0, at), self.at(y, 0, at)), ATOM),

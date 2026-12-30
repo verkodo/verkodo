@@ -8,6 +8,9 @@ def Is {α : Type} (o : Option α) (s : α) : Prop := ∀ v, o = some v → v = 
 def fits (x : ℤ) : Option ℤ := if -(2 ^ BITS) ≤ x ∧ x < 2 ^ BITS then some x else none
 /-- A whole amount of a unit that has to fit into `Int`. -/
 def fitsQ (x : ℚ) : Option ℚ := if -(2 ^ BITS) ≤ x ∧ x < 2 ^ BITS then some x else none
+/-- A fraction whose numerator and denominator, in lowest terms, have to fit into `i128`. The Rust may fail for a number
+that does fit, at one on the way to it; an error more is allowed everywhere. -/
+def fitsF (x : ℚ) : Option ℚ := if -(2 ^ 127) ≤ x.num ∧ x.num < 2 ^ 127 ∧ x.den < 2 ^ 127 then some x else none
 
 /-- `x && y`, where `y` is computed only if `x` holds. -/
 def and (x y : Option Bool) : Option Bool := x.bind fun a => bif a then y else some false
@@ -21,9 +24,12 @@ def map2 {α β γ : Type} (f : α → β → γ) (x : Option α) (y : Option β
 def fit2 {α β γ : Type} (fit : γ → Option γ) (f : α → β → γ) (x : Option α) (y : Option β) : Option γ :=
   x.bind fun a => y.bind fun b => fit (f a b)
 def fit1 {α β : Type} (fit : β → Option β) (f : α → β) (x : Option α) : Option β := x.bind fun a => fit (f a)
-/-- `div` and `mod`: an error for a divisor of zero. -/
-def quotient (f : ℤ → ℤ → ℤ) (x y : Option ℤ) : Option ℤ :=
-  x.bind fun a => y.bind fun b => if b = 0 then none else fits (f a b)
+def fit3 {α β γ δ : Type} (fit : δ → Option δ) (f : α → β → γ → δ) (x : Option α) (y : Option β) (z : Option γ) :
+    Option δ :=
+  x.bind fun a => y.bind fun b => z.bind fun c => fit (f a b c)
+/-- Dividing and rounding: an error for a divisor or step of zero. -/
+def quotient {α : Type} [Zero α] [DecidableEq α] (fit : α → Option α) (f : α → α → α) (x y : Option α) : Option α :=
+  x.bind fun a => y.bind fun b => if b = 0 then none else fit (f a b)
 
 def any {α : Type} (p : α → Option Bool) : List α → Option Bool
   | [] => some false
@@ -61,6 +67,9 @@ theorem fits_is (x : ℤ) : Is (fits x) x := by
 theorem fitsQ_is (x : ℚ) : Is (fitsQ x) x := by
   intro v hv; unfold fitsQ at hv; split at hv <;> simp_all
 
+theorem fitsF_is (x : ℚ) : Is (fitsF x) x := by
+  intro v hv; unfold fitsF at hv; split at hv <;> simp_all
+
 theorem Is.and {x y : Option Bool} {a b : Bool} (hx : Is x a) (hy : Is y b) : Is (rust.and x y) (a && b) :=
   hx.bind (by cases a; exact Is.pure rfl; exact hy)
 
@@ -86,12 +95,17 @@ theorem Is.fit1 {α β : Type} {fit : β → Option β} (hfit : ∀ c, Is (fit c
     (hx : Is x a) : Is (rust.fit1 fit f x) (f a) :=
   hx.bind (hfit _)
 
-theorem Is.quotient {f : ℤ → ℤ → ℤ} {x y : Option ℤ} {a b : ℤ} (hx : Is x a) (hy : Is y b) :
-    Is (rust.quotient f x y) (f a b) := by
+theorem Is.fit3 {α β γ δ : Type} {fit : δ → Option δ} (hfit : ∀ c, Is (fit c) c) {f : α → β → γ → δ} {x : Option α}
+    {y : Option β} {z : Option γ} {a : α} {b : β} {c : γ} (hx : Is x a) (hy : Is y b) (hz : Is z c) :
+    Is (rust.fit3 fit f x y z) (f a b c) :=
+  hx.bind (hy.bind (hz.bind (hfit _)))
+
+theorem Is.quotient {α : Type} [Zero α] [DecidableEq α] {fit : α → Option α} (hfit : ∀ c, Is (fit c) c)
+    {f : α → α → α} {x y : Option α} {a b : α} (hx : Is x a) (hy : Is y b) : Is (rust.quotient fit f x y) (f a b) := by
   refine hx.bind (hy.bind ?_)
   split
   · intro v hv; cases hv
-  · exact fits_is _
+  · exact hfit _
 
 theorem Is.any {α : Type} {p : α → Option Bool} {q : α → Bool} {l m : List α} (hl : l = m) (h : ∀ x, Is (p x) (q x)) :
     Is (rust.any p l) (m.any q) := by

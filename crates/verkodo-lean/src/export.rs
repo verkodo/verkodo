@@ -192,11 +192,18 @@ fn lit(n: &str, k: LNum) -> String {
 }
 
 /// Whether an expression of literals computes a fraction.
-fn fractional(e: &Expr) -> bool {
+pub fn fractional(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Number(n) => n.contains('.'),
         ExprKind::Percent(_) | ExprKind::Money(..) => true,
         ExprKind::Binary(BinOp::Div, ..) => true,
+        ExprKind::If(_, x, y) => fractional(x) || fractional(y),
+        ExprKind::Call(p, args) => {
+            let name = p.joined();
+            verkodo_core::analysis::ROUNDING.contains(&name.as_str())
+                || (matches!(name.as_str(), "min" | "max" | "abs") && args.iter().any(fractional))
+        }
+        ExprKind::Table(t) => t.rows.iter().map(|r| &r.value).chain(t.otherwise.as_ref()).any(fractional),
         ExprKind::Binary(_, x, y) => fractional(x) || fractional(y),
         ExprKind::Unary(_, x) | ExprKind::Paren(x) => fractional(x),
         _ => false,
@@ -1274,6 +1281,17 @@ impl Gen<'_> {
 mod tests {
     use super::*;
     use verkodo_core::analyze;
+
+    #[test]
+    fn literals_in_branches_are_fractions_if_one_is() {
+        let src = "module m original en norm n { label en \"n\" input c : bool { label en \"c\" }
+            rule r : decimal { label en \"r\" default (if c then 1 else 0.5) + 2 } }";
+        let ws = Sources::from_sources(vec![("m.vk".into(), src.into())]);
+        let a = analyze(&ws);
+        assert!(a.diags.is_empty(), "{:?}", a.diags);
+        let code = &export(&ws, &a).0[0].code;
+        assert!(code.contains("((bif i.c then (1 : ℚ) else (0.5 : ℚ)) + (2 : ℚ))"), "{code}");
+    }
 
     #[test]
     fn quotes_what_lean_reserves() {

@@ -13,10 +13,16 @@ here; the commits between their tags say what changed.
 - **Rust from norms**: `verkodo rust <files> -o rules.rs` writes the norms as one Rust file without dependencies, which
   looks things up in long lists by index and never computes with a number that does not fit. Next to it come tests with
   the values of verkodo's own evaluation, and `--prove` lets Lean check for every rule that what the Rust computes is what
-  the norm says. Whole numbers, days, truth values, enumerations, records and lists for now, not amounts of money; what is
-  left out is named with the reason. See [Rust from norms](docs/rust.md).
+  the norm says. Money, decimals and percentages are exact fractions there too, rounded only where the norm rounds, and
+  a unit that only names things can hold UUIDs or hashes (`--key`). What is left out is named with the reason. See
+  [Rust from norms](docs/rust.md).
 - **For programs that build in the crates**: `verkodo-rust` is new; `verkodo-core` has `evaluate_values`, which takes values
   instead of text, `verkodo-lean` has `check` for a Lean file of one's own.
+
+### Changed
+
+- **A number with a decimal point is no `int`**, also in a computation: `n * 0.5` was taken for a whole number if `n` is
+  one, so a rule could be an `int` and have a fraction as its value. It is a `decimal` now, and `int` for it an error.
 
 ### Fixed
 
@@ -26,6 +32,7 @@ here; the commits between their tags say what changed.
   unknown, with the reason. Amounts of everyday size were not affected.
 - **More names work in Lean**: a declaration, input or field called like a word that Lean or Mathlib reserves (`until`,
   `says`, `using` …) is now written so that Lean reads it as a name.
+- **`(if c then 1 else 0.5)` works in Lean**: the whole number becomes a fraction like the other.
 
 ## [0.7.0] – 2026-12-28
 

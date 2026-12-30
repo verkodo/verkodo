@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Norms in a small form of their own, between `.vk` and Rust: what is written as Rust and as Lean alike. Only what
-//! Rust computes exactly gets here – truth values, whole numbers, days, whole amounts of a unit, enumerations, records
-//! and lists; a norm that needs more is left out, with the reason.
+//! Rust computes exactly gets here – truth values, whole numbers, fractions, amounts of money, days, whole amounts of a
+//! unit, enumerations, records and lists; a norm that needs more is left out, with the reason. Which numbers are whole
+//! and which are fractions is decided as in the export to Lean (`verkodo_lean`), so that the proofs are about the same.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use verkodo_core::analysis::{DATE_PARTS, ROUNDING};
 use verkodo_core::date::day_number;
+use verkodo_core::eval::{Rat, literal};
 use verkodo_core::types::Ty;
 use verkodo_core::{Analysis, Loc, Sources, SymKind, Target};
+use verkodo_lean::fractional;
 use verkodo_syntax::ast::{Aggregate, BinOp, Expr, ExprKind, Item, MemberKind, Path, RowKey, Table, UnOp};
 
 /// An expression; `fallible` if computing it can fail, because a number does not fit or a division is by zero.
@@ -23,8 +27,21 @@ pub enum Arith {
     Add,
     Sub,
     Mul,
+    /// Of whole numbers, rounded down.
     Div,
     Mod,
+    /// Of fractions, exactly.
+    Ratio,
+    RoundDown,
+    RoundUp,
+    Round,
+}
+
+impl Arith {
+    /// Whether the second operand must not be zero.
+    pub fn divides(self) -> bool {
+        !matches!(self, Arith::Add | Arith::Sub | Arith::Mul)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +53,12 @@ pub enum Kind {
     Field(Box<Ex>, usize),
     /// A whole number, an amount of a unit or a day.
     Number(i128),
+    /// A fraction or an amount of money written out, and how Lean writes it.
+    Fraction(Rat, String),
+    /// A whole number, or the amount of a unit, where fractions are computed.
+    Cast(Box<Ex>),
+    /// A function on dates.
+    Date(&'static str, Vec<Ex>),
     Bool(bool),
     /// A value of an enumeration.
     Value(usize),
@@ -153,11 +176,13 @@ impl Ex {
             Kind::Var(_)
             | Kind::Input(_)
             | Kind::Number(_)
+            | Kind::Fraction(..)
             | Kind::Bool(_)
             | Kind::Value(_)
             | Kind::Rule(_)
             | Kind::Constant(_) => vec![],
-            Kind::Field(x, _) | Kind::Not(x) | Kind::Neg(x) | Kind::Abs(x) => vec![x],
+            Kind::Field(x, _) | Kind::Not(x) | Kind::Neg(x) | Kind::Abs(x) | Kind::Cast(x) => vec![x],
+            Kind::Date(_, xs) => xs.iter().collect(),
             Kind::And(x, y)
             | Kind::Or(x, y)
             | Kind::Compare(_, x, y)
@@ -261,19 +286,20 @@ impl Lower<'_> {
         if matches!(ty, Ty::Record(_) | Ty::List(_)) {
             return Err("its value is a record or a list".into());
         }
+        let want = kind_of(ty);
         let mut body = match &n.members[member].kind {
-            MemberKind::Constant(e) => self.expr(e)?,
+            MemberKind::Constant(e) => self.conv(e, want)?,
             MemberKind::Rule { default, unless } => {
-                let mut body = self.expr(default.as_ref().ok_or("it has no default")?)?;
+                let mut body = self.conv(default.as_ref().ok_or("it has no default")?, want)?;
                 for u in unless.iter().rev() {
-                    let (c, x) = (self.expr(&u.cond)?, self.expr(&u.value)?);
+                    let (c, x) = (self.expr(&u.cond)?, self.conv(&u.value, want)?);
                     body = choose(c, x, body);
                 }
                 body
             }
             _ => return Err("not a rule".into()),
         };
-        body.ty = ty;
+        body = typed(body, ty);
         Ok(body)
     }
 
@@ -285,7 +311,7 @@ impl Lower<'_> {
     fn writable(&self, t: Ty) -> Lowered<Ty> {
         match t {
             Ty::Num => Ok(Ty::Int),
-            Ty::Bool | Ty::Int | Ty::Date | Ty::Enum(_) | Ty::Quantity(_) => Ok(t),
+            Ty::Bool | Ty::Int | Ty::Money | Ty::Decimal | Ty::Date | Ty::Enum(_) | Ty::Quantity(_) => Ok(t),
             Ty::Record(r) | Ty::List(r) => {
                 for f in fields(self.a, r) {
                     match self.member_ty(f) {
@@ -295,16 +321,41 @@ impl Lower<'_> {
                 }
                 Ok(t)
             }
-            Ty::Money | Ty::Decimal => Err(format!(
-                "`{}`, a fraction – Rust gets whole numbers only, so count in the smallest unit as `int`",
-                t.name()
-            )),
             Ty::Unknown => Err("of unknown type".into()),
         }
     }
 
     fn ty(&self, e: &Expr) -> Lowered<Ty> {
-        self.writable(self.a.expr_types.get(&(self.file, e.span)).copied().unwrap_or(Ty::Unknown))
+        let t = self.a.expr_types.get(&(self.file, e.span)).copied().unwrap_or(Ty::Unknown);
+        if t == Ty::Num && fractional(e) { Ok(Ty::Decimal) } else { self.writable(t) }
+    }
+
+    fn kind(&self, e: &Expr) -> Lowered<Option<Num>> {
+        self.ty(e).map(kind_of)
+    }
+
+    /// The kind of numbers for what is compared: fractions if one of them is.
+    fn common(&self, es: &[&Expr]) -> Lowered<Option<Num>> {
+        let kinds = es.iter().map(|e| self.kind(e)).collect::<Lowered<Vec<_>>>()?;
+        Ok(kinds.into_iter().flatten().max())
+    }
+
+    /// An expression as a number of the kind `want`: whole numbers become fractions where fractions are computed.
+    fn conv(&mut self, e: &Expr, want: Option<Num>) -> Lowered<Ex> {
+        match (&e.kind, want) {
+            (ExprKind::Paren(x), _) => return self.conv(x, want),
+            (ExprKind::Number(n), Some(Num::Fraction)) => return self.fraction(e, n, Ty::Decimal),
+            (ExprKind::Unary(UnOp::Neg, x), Some(_)) => return Ok(neg(self.conv(x, want)?)),
+            _ => {}
+        }
+        let kind = self.kind(e)?;
+        let x = self.expr(e)?;
+        Ok(if kind == Some(Num::Whole) && want == Some(Num::Fraction) { cast(x) } else { x })
+    }
+
+    fn fraction(&self, e: &Expr, n: &str, ty: Ty) -> Lowered<Ex> {
+        let value = literal(e).ok_or_else(|| format!("`{n}` is too large"))?;
+        Ok(Ex::new(Kind::Fraction(value, format!("({} : ℚ)", n.replace('_', ""))), ty, false))
     }
 
     fn number(&self, n: &str) -> Lowered<i128> {
@@ -318,28 +369,34 @@ impl Lower<'_> {
     }
 
     fn expr(&mut self, e: &Expr) -> Lowered<Ex> {
-        let b = Box::new;
         Ok(match &e.kind {
             ExprKind::Paren(x) => self.expr(x)?,
+            ExprKind::Number(n) if n.contains('.') => self.fraction(e, n, Ty::Decimal)?,
             ExprKind::Error => return Err("it has an error".into()),
             ExprKind::Bool(x) => Ex::new(Kind::Bool(*x), Ty::Bool, false),
             ExprKind::Number(n) => Ex::new(Kind::Number(self.number(n)?), Ty::Int, false),
-            ExprKind::Percent(_) => return Err("a percentage is a fraction".into()),
-            ExprKind::Money(n, _) => Ex::new(Kind::Number(self.number(n)?), self.ty(e)?, false),
+            ExprKind::Percent(n) => {
+                let value = literal(e).ok_or_else(|| format!("`{n} %` is too large"))?;
+                Ex::new(Kind::Fraction(value, format!("({} / 100 : ℚ)", n.replace('_', ""))), Ty::Decimal, false)
+            }
+            ExprKind::Money(n, _) => match self.ty(e)? {
+                Ty::Money => self.fraction(e, n, Ty::Money)?,
+                unit => Ex::new(Kind::Number(self.number(n)?), unit, false),
+            },
             ExprKind::Date(d) => Ex::new(Kind::Number(day_number(d).ok_or("no such date")?.into()), Ty::Date, false),
             ExprKind::Ref(p) => self.reference(p)?,
             ExprKind::Unary(UnOp::Not, x) => not(self.expr(x)?),
-            ExprKind::Unary(UnOp::Neg, x) => match self.expr(x)? {
-                Ex { kind: Kind::Number(n), ty, .. } => Ex::new(Kind::Number(-n), ty, false),
-                x => {
-                    let ty = x.ty;
-                    Ex::new(Kind::Neg(b(x)), ty, true)
-                }
-            },
-            ExprKind::If(c, x, y) => choose(self.expr(c)?, self.expr(x)?, self.expr(y)?),
+            ExprKind::Unary(UnOp::Neg, x) => {
+                let kind = self.kind(e)?;
+                neg(self.conv(x, kind)?)
+            }
+            ExprKind::If(c, x, y) => {
+                let kind = self.kind(e)?;
+                choose(self.expr(c)?, self.conv(x, kind)?, self.conv(y, kind)?)
+            }
             ExprKind::Binary(op, x, y) => self.binary(e, *op, x, y)?,
-            ExprKind::Call(p, args) => self.call(&p.joined(), args)?,
-            ExprKind::Aggregate(agg) => self.aggregate(agg)?,
+            ExprKind::Call(p, args) => self.call(e, &p.joined(), args)?,
+            ExprKind::Aggregate(agg) => self.aggregate(e, agg)?,
             ExprKind::Apply(p, args) => {
                 let target = self.target(p)?;
                 let fallible = self.uses(target)?;
@@ -352,12 +409,13 @@ impl Lower<'_> {
                     let Some(Target::Symbol(i)) = self.a.refs.get(&(self.file, name.span)) else {
                         return Err(format!("no input `{}`", name.text));
                     };
-                    given.push((*i, self.expr(x)?));
+                    let ty = self.member_ty(*i);
+                    given.push((*i, typed(self.conv(x, kind_of(ty))?, ty)));
                 }
                 let fallible = fallible || given.iter().any(|(_, x)| x.fallible);
                 Ex::new(Kind::Apply(target, given), ty, fallible)
             }
-            ExprKind::Table(t) => self.table(t)?,
+            ExprKind::Table(t) => self.table(e, t)?,
         })
     }
 
@@ -408,15 +466,21 @@ impl Lower<'_> {
     }
 
     fn binary(&mut self, e: &Expr, op: BinOp, x: &Expr, y: &Expr) -> Lowered<Ex> {
-        let (x, y) = (self.expr(x)?, self.expr(y)?);
+        let kind = match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => self.kind(e)?,
+            BinOp::Div => Some(Num::Fraction),
+            BinOp::And | BinOp::Or => None,
+            _ => self.common(&[x, y])?,
+        };
+        let (x, y) = (self.conv(x, kind)?, self.conv(y, kind)?);
         let fallible = x.fallible || y.fallible;
         let (tx, ty) = (x.ty, y.ty);
         let (bx, by) = (Box::new(x), Box::new(y));
-        let arith = |op| Ex::new(Kind::Arith(op, bx.clone(), by.clone()), Ty::Unknown, true);
-        let mut out = match op {
-            BinOp::And => return Ok(and(*bx, *by)),
-            BinOp::Or => return Ok(or(*bx, *by)),
-            BinOp::Div => return Err("`/` gives a fraction; whole numbers divide with `div`".into()),
+        let arith = |op| computed(op, *bx.clone(), *by.clone(), self.ty(e)?);
+        match op {
+            BinOp::And => Ok(and(*bx, *by)),
+            BinOp::Or => Ok(or(*bx, *by)),
+            BinOp::Div => arith(Arith::Ratio),
             BinOp::Add => arith(Arith::Add),
             BinOp::Sub => arith(Arith::Sub),
             BinOp::Mul => arith(Arith::Mul),
@@ -428,15 +492,18 @@ impl Lower<'_> {
                 if !equality && matches!(tx, Ty::Bool | Ty::Enum(_)) {
                     return Err("it orders truth values or values of an enumeration".into());
                 }
-                return Ok(Ex::new(Kind::Compare(op, bx, by), Ty::Bool, fallible));
+                Ok(Ex::new(Kind::Compare(op, bx, by), Ty::Bool, fallible))
             }
-        };
-        out.ty = self.ty(e)?;
-        Ok(out)
+        }
     }
 
-    fn call(&mut self, name: &str, args: &[Expr]) -> Lowered<Ex> {
-        let args = args.iter().map(|x| self.expr(x)).collect::<Lowered<Vec<Ex>>>()?;
+    fn call(&mut self, e: &Expr, name: &str, args: &[Expr]) -> Lowered<Ex> {
+        let kind = match name {
+            "min" | "max" | "abs" => self.kind(e)?,
+            _ if ROUNDING.contains(&name) => Some(Num::Fraction),
+            _ => Some(Num::Whole),
+        };
+        let args = args.iter().map(|x| self.conv(x, kind)).collect::<Lowered<Vec<Ex>>>()?;
         let b = Box::new;
         Ok(match (name, &args[..]) {
             ("min" | "max", [_, ..]) => {
@@ -452,17 +519,29 @@ impl Lower<'_> {
             ("abs", [x]) => Ex::new(Kind::Abs(b(x.clone())), x.ty, true),
             ("div", [x, y]) => Ex::new(Kind::Arith(Arith::Div, b(x.clone()), b(y.clone())), Ty::Int, true),
             ("mod", [x, y]) => Ex::new(Kind::Arith(Arith::Mod, b(x.clone()), b(y.clone())), Ty::Int, true),
-            _ => return Err(format!("`{name}` is not written as Rust yet")),
+            ("round_down", [x, y]) => computed(Arith::RoundDown, x.clone(), y.clone(), self.ty(e)?)?,
+            ("round_up", [x, y]) => computed(Arith::RoundUp, x.clone(), y.clone(), self.ty(e)?)?,
+            ("round", [x, y]) => computed(Arith::Round, x.clone(), y.clone(), self.ty(e)?)?,
+            _ => {
+                let all = DATE_PARTS.iter().copied().chain(["date", "last_day", "add_months", "add_years"]);
+                let known = all.into_iter().find(|n| *n == name);
+                let name = known.ok_or_else(|| format!("`{name}` is not written as Rust yet"))?;
+                Ex::new(Kind::Date(name, args), self.ty(e)?, true)
+            }
         })
     }
 
-    fn aggregate(&mut self, agg: &Aggregate) -> Lowered<Ex> {
+    fn aggregate(&mut self, e: &Expr, agg: &Aggregate) -> Lowered<Ex> {
         let list = self.expr(&agg.list)?;
         let Ty::List(record) = list.ty else { return Err("it goes through something that is no list".into()) };
         let var = agg.var.text.clone();
         self.locals.push((var.clone(), record));
         let filter = agg.filter.as_ref().map(|f| self.expr(f)).transpose();
-        let body = agg.body.as_ref().map(|b| self.expr(b)).transpose();
+        let body = match (self.kind(e), &agg.body) {
+            (Ok(kind), Some(b)) => self.conv(b, kind).map(Some),
+            (Err(why), _) => Err(why),
+            _ => Ok(None),
+        };
         self.locals.pop();
         let (filter, mut body) = (filter?, body?);
         let func = agg.func.text.as_str();
@@ -510,14 +589,18 @@ impl Lower<'_> {
         })
     }
 
-    fn table(&mut self, t: &Table) -> Lowered<Ex> {
-        let subject = self.expr(&t.subject)?;
-        let otherwise = t.otherwise.as_ref().map(|o| self.expr(o)).transpose()?;
+    fn table(&mut self, e: &Expr, t: &Table) -> Lowered<Ex> {
+        let kind = self.kind(e)?;
+        let mut all = vec![&t.subject];
+        all.extend(t.rows.iter().filter_map(|r| if let RowKey::UpTo(b) = &r.key { Some(b) } else { None }));
+        let of = self.common(&all)?;
+        let subject = self.conv(&t.subject, of)?;
+        let otherwise = t.otherwise.as_ref().map(|o| self.conv(o, kind)).transpose()?;
         if let Ty::Enum(en) = subject.ty {
             let mut arms = Vec::new();
             for row in &t.rows {
                 let RowKey::Value(p) = &row.key else { return Err("a row without a value".into()) };
-                arms.push((self.target(p)?, self.expr(&row.value)?));
+                arms.push((self.target(p)?, self.conv(&row.value, kind)?));
             }
             let all = arms.len() >= values(self.a, en).len();
             let otherwise = otherwise.filter(|_| !all);
@@ -533,13 +616,96 @@ impl Lower<'_> {
         let mut body = otherwise.ok_or("its table has no `otherwise`")?;
         for row in t.rows.iter().rev() {
             let RowKey::UpTo(bound) = &row.key else { return Err("a row without a bound".into()) };
-            let bound = self.expr(bound)?;
+            let bound = self.conv(bound, of)?;
             let fallible = subject.fallible || bound.fallible;
             let hit = Ex::new(Kind::Compare(BinOp::Le, Box::new(subject.clone()), Box::new(bound)), Ty::Bool, fallible);
-            body = choose(hit, self.expr(&row.value)?, body);
+            body = choose(hit, self.conv(&row.value, kind)?, body);
         }
         Ok(body)
     }
+}
+
+/// The two kinds of numbers: Lean's ℤ and ℚ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Num {
+    Whole,
+    Fraction,
+}
+
+fn kind_of(t: Ty) -> Option<Num> {
+    match t {
+        Ty::Int | Ty::Date => Some(Num::Whole),
+        Ty::Money | Ty::Decimal | Ty::Quantity(_) => Some(Num::Fraction),
+        _ => None,
+    }
+}
+
+/// Whether Rust computes a value of this type as a fraction; amounts of a unit are whole there.
+pub fn is_fraction(t: Ty) -> bool {
+    matches!(t, Ty::Money | Ty::Decimal)
+}
+
+fn neg(x: Ex) -> Ex {
+    let ty = x.ty;
+    match x.kind {
+        Kind::Number(n) => Ex::new(Kind::Number(-n), ty, false),
+        Kind::Fraction(n, text) if n.num() != i128::MIN && Rat::new(-n.num(), n.den()).is_some() => {
+            let minus = Rat::new(-n.num(), n.den()).unwrap_or(n);
+            Ex::new(Kind::Fraction(minus, format!("(-{text})")), ty, false)
+        }
+        _ => Ex::new(Kind::Neg(Box::new(x)), ty, true),
+    }
+}
+
+fn cast(x: Ex) -> Ex {
+    let fallible = x.fallible;
+    Ex::new(Kind::Cast(Box::new(x)), Ty::Decimal, fallible)
+}
+
+/// A computation with a result of type `ty`, its operands as Rust computes them: whole for amounts of a unit, although
+/// Lean has fractions there too.
+fn computed(op: Arith, x: Ex, y: Ex, ty: Ty) -> Lowered<Ex> {
+    let operand = |x: Ex| match (ty, x.ty, x.kind) {
+        (Ty::Quantity(_), Ty::Decimal, Kind::Cast(x)) => Ok(*x),
+        (Ty::Quantity(_), Ty::Decimal, Kind::Fraction(n, _)) if n.den() == 1 => {
+            Ok(Ex::new(Kind::Number(n.num()), Ty::Int, false))
+        }
+        (Ty::Quantity(_), Ty::Decimal, _) => Err("it computes a fraction of a unit".to_string()),
+        (Ty::Money | Ty::Decimal, Ty::Quantity(q), kind) => Ok(cast(Ex::new(kind, Ty::Quantity(q), x.fallible))),
+        (_, t, kind) => Ok(Ex::new(kind, t, x.fallible)),
+    };
+    if matches!(ty, Ty::Quantity(_)) && !matches!(op, Arith::Add | Arith::Sub | Arith::Mul) {
+        return Err("it divides or rounds an amount of a unit, which may give a fraction".into());
+    }
+    let (x, y) = (operand(x)?, operand(y)?);
+    Ok(Ex::new(Kind::Arith(op, Box::new(x), Box::new(y)), ty, true))
+}
+
+/// The value of a rule or input of type `ty`.
+fn typed(mut x: Ex, ty: Ty) -> Ex {
+    x.ty = ty;
+    x
+}
+
+/// Why amounts of a unit are more than names that are the same or not; none if the rules only compare them so.
+pub fn computed_with(program: &Program, unit: usize) -> Option<(usize, &'static str)> {
+    let is = |e: &Ex| e.ty == Ty::Quantity(unit);
+    program.rules.iter().find_map(|r| {
+        let mut why = None;
+        r.body.visit(&mut |e| {
+            let found = match &e.kind {
+                Kind::Number(_) if is(e) => Some("writes one as a number"),
+                Kind::Arith(..) | Kind::Neg(_) | Kind::Abs(_) | Kind::Sum(..) if is(e) => Some("computes with them"),
+                Kind::Arith(_, x, y) if is(x) || is(y) => Some("computes with them"),
+                Kind::Cast(x) if is(x) => Some("computes with them"),
+                Kind::Least(..) | Kind::Greatest(..) if is(e) => Some("orders them"),
+                Kind::Compare(op, x, _) if is(x) && !matches!(op, BinOp::Eq | BinOp::Ne) => Some("orders them"),
+                _ => None,
+            };
+            why = why.or(found);
+        });
+        why.map(|w| (r.sym, w))
+    })
 }
 
 /// The fields of a record, in order.

@@ -11,7 +11,7 @@ use verkodo_lean::{dotted, ident, local};
 use verkodo_syntax::ast::BinOp;
 
 use crate::Width;
-use crate::ir::{Arith, Ex, Kind, Program, Rows, Rule, short, values};
+use crate::ir::{Arith, Ex, Kind, Program, Rows, Rule, is_fraction, short, values};
 
 const RT: &str = include_str!("rt.lean");
 
@@ -96,7 +96,7 @@ impl Printer<'_> {
     fn ty(&self, t: Ty) -> String {
         match t {
             Ty::Bool => "Bool".into(),
-            Ty::Quantity(_) => "ℚ".into(),
+            Ty::Quantity(_) | Ty::Money | Ty::Decimal => "ℚ".into(),
             Ty::Enum(s) | Ty::Record(s) => dotted(&self.a.symbols[s].id),
             Ty::List(s) => format!("(List {})", dotted(&self.a.symbols[s].id)),
             _ => "ℤ".into(),
@@ -121,22 +121,36 @@ impl Printer<'_> {
         }
     }
 
-    fn arith(op: Arith) -> &'static str {
-        match op {
+    fn arith(op: Arith, x: &str, y: &str) -> String {
+        let sign = match op {
             Arith::Add => "+",
             Arith::Sub => "-",
             Arith::Mul => "*",
-            Arith::Div => "/",
+            Arith::Div | Arith::Ratio => "/",
             Arith::Mod => "%",
-        }
+            Arith::RoundDown => return format!("(verkodo.round_down {x} {y})"),
+            Arith::RoundUp => return format!("(verkodo.round_up {x} {y})"),
+            Arith::Round => return format!("(verkodo.round {x} {y})"),
+        };
+        format!("({x} {sign} {y})")
+    }
+
+    /// A function on dates, as the export to Lean names it.
+    fn date(name: &str) -> String {
+        format!("verkodo.{}", if name == "day" { "dom" } else { name })
     }
 
     /// An operand of a computation with result `t`: a plain number times an amount becomes a fraction in Lean.
     fn cast(&self, x: &Ex, t: Ty, text: String) -> String {
-        if matches!(t, Ty::Quantity(_)) && !matches!(x.ty, Ty::Quantity(_)) {
-            format!("(↑{text} : ℚ)")
+        if !matches!(t, Ty::Quantity(_)) || matches!(x.ty, Ty::Quantity(_)) {
+            return text;
+        }
+        if let Kind::Number(n) = x.kind
+            && text.starts_with('(')
+        {
+            if n < 0 { format!("(-({} : ℚ))", n.unsigned_abs()) } else { format!("({n} : ℚ)") }
         } else {
-            text
+            format!("(↑{text} : ℚ)")
         }
     }
 
@@ -204,6 +218,12 @@ impl Printer<'_> {
                 let t = if matches!(e.ty, Ty::Quantity(_)) { "ℚ" } else { "ℤ" };
                 if *n < 0 { format!("(-({} : {t}))", n.unsigned_abs()) } else { format!("({n} : {t})") }
             }
+            Kind::Fraction(_, text) => text.clone(),
+            Kind::Cast(x) if matches!(x.ty, Ty::Quantity(_)) => p(x),
+            Kind::Cast(x) => format!("(↑{} : ℚ)", p(x)),
+            Kind::Date(name, args) => {
+                format!("({} {})", Self::date(name), args.iter().map(p).collect::<Vec<_>>().join(" "))
+            }
             Kind::Bool(b) => b.to_string(),
             Kind::Value(s) => dotted(&self.a.symbols[*s].id),
             Kind::Not(x) => format!("(!{})", p(x)),
@@ -211,9 +231,7 @@ impl Printer<'_> {
             Kind::Or(x, y) => format!("({} || {})", p(x), p(y)),
             Kind::If(c, x, y) => format!("(bif {} then {} else {})", p(c), p(x), p(y)),
             Kind::Compare(op, x, y) => Self::compare(*op, &p(x), &p(y)),
-            Kind::Arith(op, x, y) => {
-                format!("({} {} {})", self.cast(x, e.ty, p(x)), Self::arith(*op), self.cast(y, e.ty, p(y)))
-            }
+            Kind::Arith(op, x, y) => Self::arith(*op, &self.cast(x, e.ty, p(x)), &self.cast(y, e.ty, p(y))),
             Kind::Neg(x) => format!("(-{})", p(x)),
             Kind::Abs(x) => format!("|{}|", p(x)),
             Kind::Least(x, y) => format!("(min {} {})", p(x), p(y)),
@@ -241,7 +259,11 @@ impl Printer<'_> {
     }
 
     fn fit(e: &Ex) -> &'static str {
-        if matches!(e.ty, Ty::Quantity(_)) { "verkodo.rust.fitsQ" } else { "verkodo.rust.fits" }
+        match e.ty {
+            Ty::Quantity(_) => "verkodo.rust.fitsQ",
+            t if is_fraction(t) => "verkodo.rust.fitsF",
+            _ => "verkodo.rust.fits",
+        }
     }
 
     /// What the Rust gives for an expression: its value or an error.
@@ -260,8 +282,20 @@ impl Printer<'_> {
                 let (fun, x, y) = self.fun2(e);
                 format!("({} {fun} {} {})", f("map2"), o(x), o(y))
             }
-            Kind::Arith(Arith::Div | Arith::Mod, x, y) => {
-                format!("({} {} {} {})", f("quotient"), self.fun2(e).0, o(x), o(y))
+            Kind::Arith(op, x, y) if op.divides() => {
+                format!("({} {} {} {} {})", f("quotient"), Self::fit(e), self.fun2(e).0, o(x), o(y))
+            }
+            Kind::Cast(x) if matches!(x.ty, Ty::Quantity(_)) => o(x),
+            Kind::Cast(x) => format!("({} (fun (a : ℤ) => (↑a : ℚ)) {})", f("map"), o(x)),
+            Kind::Date(name, args) => {
+                let args_: Vec<String> = args.iter().map(o).collect();
+                format!(
+                    "({} {} {} {})",
+                    f(&format!("fit{}", args.len())),
+                    Self::fit(e),
+                    Self::date(name),
+                    args_.join(" ")
+                )
             }
             Kind::Arith(_, x, y) => format!("({} {} {} {} {})", f("fit2"), Self::fit(e), self.fun2(e).0, o(x), o(y)),
             Kind::Neg(x) => format!("({} {} (fun a => -a) {})", f("fit1"), Self::fit(e), o(x)),
@@ -320,7 +354,7 @@ impl Printer<'_> {
             Kind::Greatest(x, y) => (x, y, "max a b".into()),
             Kind::Arith(op, x, y) => {
                 let (a, b) = (self.cast(x, e.ty, "a".into()), self.cast(y, e.ty, "b".into()));
-                (x, y, format!("({a} {} {b})", Self::arith(*op)))
+                (x, y, Self::arith(*op, &a, &b))
             }
             _ => unreachable!("of two operands"),
         };
@@ -344,8 +378,19 @@ impl Printer<'_> {
                 let (fun, x, y) = self.fun2(e);
                 format!("({} (f := {fun}) {} {})", is("map2"), p(x), p(y))
             }
-            Kind::Arith(Arith::Div | Arith::Mod, x, y) => {
-                format!("({} (f := {}) {} {})", is("quotient"), self.fun2(e).0, p(x), p(y))
+            Kind::Arith(op, x, y) if op.divides() => {
+                format!("({} {fits} (f := {}) {} {})", is("quotient"), self.fun2(e).0, p(x), p(y))
+            }
+            Kind::Cast(x) if matches!(x.ty, Ty::Quantity(_)) => p(x),
+            Kind::Cast(x) => format!("({} (f := fun (a : ℤ) => (↑a : ℚ)) {})", is("map"), p(x)),
+            Kind::Date(name, args) => {
+                let args_: Vec<String> = args.iter().map(p).collect();
+                format!(
+                    "({} {fits} (f := {}) {})",
+                    is(&format!("fit{}", args.len())),
+                    Self::date(name),
+                    args_.join(" ")
+                )
             }
             Kind::Arith(_, x, y) => {
                 format!("({} {fits} (f := {}) {} {})", is("fit2"), self.fun2(e).0, p(x), p(y))

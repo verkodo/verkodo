@@ -28,8 +28,15 @@ if rules.valid()? { /* … */ }
 A module becomes a module, a norm one inside it with the struct `Inputs`; every rule is a function of `Rules`. A unit
 becomes a type of its own (`Party(7)`), so that a party is never taken for an account.
 
+A unit that only names things – the rules ask whether two are the same, nothing else – can hold the program's own keys:
+`--key party=u128` for a UUID, `--key commit='[u8; 32]'` for a hash (also `u64`, and any length from 8 bytes). A unit the
+rules compute with, order or write as a number is refused.
+
 ## What it does with large numbers and long lists
 
+- `money`, `decimal` and percentages are exact fractions of two `i128`, as in the norm: nothing is rounded but where the
+  rule says `round`, `round_down` or `round_up`. `Money::cents(1250)` is 12.50 euros, and `as_cents` gives the cents back,
+  or nothing if there are parts of a cent.
 - Whole numbers are `i64`, or `i128` with `--int i128`. A rule that adds, multiplies or divides returns a `Result`: a
   number that does not fit, also on the way to a sum, is `Error::TooLarge` – never a wrong number. A rule that only
   compares, looks up and counts returns the value itself.
@@ -47,9 +54,12 @@ becomes a type of its own (`Party(7)`), so that a party is never taken for an ac
    that small changes to a rule – a condition dropped, `<` for `<=`, another number – would be noticed; `verkodo rust` names
    those no case notices. Each case runs with indexes and without.
 
+With `--key` the proof is still about numbers: as the rules only ask whether two keys are the same, it holds for all keys
+that could be numbered – this last step is an argument, not checked by Lean.
+
 The proof is about a model in Lean, not about the text of the Rust. That the two mean the same is not proved: both are
-written from one form of the rule. Nor are the few functions in the module `rt` of the file – checked arithmetic, lists,
-indexes. Both are covered by tests only. And one trusts Lean, the Rust compiler, and that the norm itself says what is
+written from one form of the rule. Nor are the few functions in the module `rt` of the file – checked arithmetic, fractions, rounding,
+dates, lists, indexes. Both are covered by tests only. And one trusts Lean, the Rust compiler, and that the norm itself says what is
 meant.
 
 A rule never gives a wrong number for one that is too large, but it may give an error where the norm has a value: `i64`
@@ -57,7 +67,6 @@ is finite, the numbers of a norm are not.
 
 ## What is left out
 
-Written so far: `int`, `bool`, `date`, units with whole amounts, enumerations, records, lists, constants, tables,
-exceptions, rules of other norms. Not yet: `money`, `decimal`, `percent` and `/` (count in the smallest unit as `int`),
-rounding, functions on dates other than adding and subtracting days, rules whose value is a record. A rule that needs one
-of these is left out with a warning that names the reason, and so are the rules that use it.
+Everything a rule can say is written but: fractions of a unit (`way / 2` for a `km`; `way / 1 km` is a number and fine),
+and rules whose value is a record or a list. Such a rule is left out with a warning that names the reason, and so are the
+rules that use it.

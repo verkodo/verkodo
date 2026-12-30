@@ -34,6 +34,7 @@ rust
   <paths> required repeated
   --out -o required
   --int default=i64
+  --key repeated
   --no-cases switch
   --check switch
   --prove switch
