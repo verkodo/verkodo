@@ -14,7 +14,8 @@ use crate::date::{self, day_number, from_day_number};
 use crate::sources::Sources;
 use crate::types::Ty;
 
-/// An exact fraction `num / den`, `den > 0`, in lowest terms.
+/// An exact fraction `num / den`, `den > 0`, in lowest terms, neither of them `i128::MIN`. What does not fit is no
+/// fraction (`None`), never a wrong one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rat {
     num: i128,
@@ -27,7 +28,8 @@ fn gcd(a: i128, b: i128) -> i128 {
 
 impl Rat {
     pub fn new(num: i128, den: i128) -> Option<Rat> {
-        if den == 0 {
+        // `i128::MIN` has no counterpart above zero.
+        if den == 0 || num == i128::MIN || den == i128::MIN {
             return None;
         }
         let g = gcd(num, den).max(1);
@@ -39,7 +41,7 @@ impl Rat {
         Rat { num: n, den: 1 }
     }
 
-    /// `12_345.67` (underscores allowed) exactly.
+    /// `12_345.67` (underscores allowed) exactly; `None` if it is not a number (see `is_number`) or too large.
     pub fn parse(s: &str) -> Option<Rat> {
         let s = s.replace('_', "");
         let (sign, s) = s.strip_prefix('-').map(|r| (-1, r)).unwrap_or((1, s.as_str()));
@@ -47,9 +49,19 @@ impl Rat {
         if int.is_empty() && frac.is_empty() || !int.chars().chain(frac.chars()).all(|c| c.is_ascii_digit()) {
             return None;
         }
-        let den = 10i128.checked_pow(frac.len() as u32)?;
-        let num = format!("{int}{frac}").trim_start_matches('0').parse::<i128>().unwrap_or(0);
+        let frac = frac.trim_end_matches('0');
+        let den = 10i128.checked_pow(u32::try_from(frac.len()).ok()?)?;
+        // The zero in front: `.0` has no other digit left.
+        let num = format!("0{int}{frac}").parse::<i128>().ok()?;
         Rat::new(sign * num, den)
+    }
+
+    /// Whether a text is written as a number – one that `parse` does not read is too large.
+    fn is_number(s: &str) -> bool {
+        let s = s.strip_prefix('-').unwrap_or(s);
+        s.contains(|c: char| c.is_ascii_digit())
+            && s.chars().all(|c| c.is_ascii_digit() || matches!(c, '_' | '.'))
+            && s.matches('.').count() <= 1
     }
 
     fn add(self, o: Rat) -> Option<Rat> {
@@ -77,8 +89,23 @@ impl Rat {
 }
 
 impl Ord for Rat {
+    /// Exactly and without a product that may not fit: by the whole parts, then by what is left of each, turned over
+    /// (`a/b < c/d` as `d/c < b/a`) – Euclid's algorithm on both at once.
     fn cmp(&self, o: &Rat) -> std::cmp::Ordering {
-        (self.num * o.den).cmp(&(o.num * self.den))
+        use std::cmp::Ordering::*;
+        let (mut a, mut b) = ((self.num, self.den), (o.num, o.den));
+        loop {
+            let whole = a.0.div_euclid(a.1).cmp(&b.0.div_euclid(b.1));
+            if whole != Equal {
+                return whole;
+            }
+            match (a.0.rem_euclid(a.1), b.0.rem_euclid(b.1)) {
+                (0, 0) => return Equal,
+                (0, _) => return Less,
+                (_, 0) => return Greater,
+                (x, y) => (a, b) = ((b.1, y), (a.1, x)),
+            }
+        }
     }
 }
 
@@ -110,25 +137,41 @@ impl fmt::Display for Rat {
         while d % 5 == 0 {
             d /= 5;
         }
-        let (places, exact) = if d == 1 {
-            let mut p = 0;
-            while 10i128.pow(p) % self.den != 0 {
-                p += 1;
+        let exact = d == 1;
+        let den = self.den.unsigned_abs();
+        let (mut int, mut rest) = (self.num.unsigned_abs() / den, self.num.unsigned_abs() % den);
+        // Digit by digit, as written division does. `rest * 10` may not fit, ten times `rest` one by one does: both are
+        // below 2^127.
+        let mut digits: Vec<u8> = Vec::new();
+        while rest != 0 && (exact || digits.len() < 6) {
+            let (mut digit, mut left) = (0, 0);
+            for _ in 0..10 {
+                left += rest;
+                if left >= den {
+                    left -= den;
+                    digit += 1;
+                }
             }
-            (p, true)
-        } else {
-            (6, false)
-        };
-        let scale = 10i128.pow(places);
-        let scaled = (self.num * scale + if exact { 0 } else { self.den / 2 * self.num.signum() }) / self.den;
-        let sign = if scaled < 0 { "-" } else { "" };
-        let (int, frac) = (scaled.abs() / scale, scaled.abs() % scale);
-        let approx = if exact { "" } else { "≈ " };
-        if places == 0 {
-            write!(f, "{approx}{sign}{int}")
-        } else {
-            write!(f, "{approx}{sign}{int}.{:0width$}", frac, width = places as usize)
+            digits.push(digit);
+            rest = left;
         }
+        if rest >= den - rest {
+            // Rounded up: nines become zeros, the digit before them one more.
+            let nines = digits.iter().rev().take_while(|&&d| d == 9).count();
+            let keep = digits.len() - nines;
+            digits[keep..].fill(0);
+            match digits[..keep].last_mut() {
+                Some(d) => *d += 1,
+                None => int += 1,
+            }
+        }
+        let approx = if exact { "" } else { "≈ " };
+        let sign = if self.num < 0 && (int != 0 || digits.iter().any(|&d| d != 0)) { "-" } else { "" };
+        write!(f, "{approx}{sign}{int}")?;
+        if !digits.is_empty() {
+            f.write_str(".")?;
+        }
+        digits.iter().try_for_each(|d| write!(f, "{d}"))
     }
 }
 
@@ -239,6 +282,9 @@ pub fn parse_input(ty: &str, text: &str) -> Value {
             match Rat::parse(&normal) {
                 Some(r) if percent => r.div(Rat::int(100)).map(Value::Num).unwrap_or_else(|| unknown("too large")),
                 Some(r) => Value::Num(r),
+                None if Rat::is_number(&normal) => {
+                    Value::Unknown(format!("`{t}` is too large or has too many decimals"))
+                }
                 None => Value::Unknown(format!("`{t}` is not a number")),
             }
         }
@@ -375,7 +421,7 @@ impl<'a> Eval<'a> {
         use Value::*;
         match &e.kind {
             ExprKind::Number(_) | ExprKind::Money(..) | ExprKind::Percent(_) => {
-                literal(e).map(Num).unwrap_or_else(|| unknown("number"))
+                literal(e).map(Num).unwrap_or_else(|| unknown("a number too large or with too many decimals"))
             }
             ExprKind::Bool(b) => Bool(*b),
             ExprKind::Date(d) => day_number(d).map(Date).unwrap_or_else(|| unknown("no such date")),
@@ -524,6 +570,15 @@ impl<'a> Eval<'a> {
     }
 }
 
+/// The days computed with, about 2.7 billion years around 1970 – far more than the law needs, and so few that nothing
+/// in `date` overflows.
+const DAYS: std::ops::RangeInclusive<i64> = -1_000_000_000_000..=1_000_000_000_000;
+
+/// A date, if its day number is one of `DAYS`.
+fn day(n: Option<i64>) -> Value {
+    n.filter(|n| DAYS.contains(n)).map(Value::Date).unwrap_or_else(|| unknown("a date too large"))
+}
+
 /// A built-in function on known values.
 fn call(name: &str, vals: &[Value]) -> Value {
     use Value::*;
@@ -539,17 +594,20 @@ fn call(name: &str, vals: &[Value]) -> Value {
     let int = |n: i64| Num(Rat::int(n.into()));
     if ROUNDING.contains(&name) {
         let [x, step] = rats[..] else { return unknown("rounding needs a value and a step") };
-        let Some(q) = x.div(step) else { return unknown("a step of zero") };
+        if step.num == 0 {
+            return unknown("a step of zero");
+        }
+        let Some(q) = x.div(step) else { return unknown("too large") };
         let n = match name {
-            "round_down" => q.floor(),
-            "round_up" => q.ceil(),
+            "round_down" => Some(q.floor()),
+            "round_up" => Some(q.ceil()),
             // Halves away from zero.
             _ => {
                 let half = Rat::new(1, 2).expect("½");
-                if x.num >= 0 { q.add(half).map(Rat::floor) } else { q.sub(half).map(Rat::ceil) }.unwrap_or(0)
+                if x.num >= 0 { q.add(half).map(Rat::floor) } else { q.sub(half).map(Rat::ceil) }
             }
         };
-        return Rat::int(n).mul(step).map(Num).unwrap_or_else(|| unknown("too large"));
+        return n.and_then(|n| Rat::int(n).mul(step)).map(Num).unwrap_or_else(|| unknown("too large"));
     }
     let pick = |better: std::cmp::Ordering| {
         let order = |a: &Value, b: &Value| match (a, b) {
@@ -563,12 +621,13 @@ fn call(name: &str, vals: &[Value]) -> Value {
         ("min", _) => pick(std::cmp::Ordering::Less).unwrap_or_else(|| unknown("min of nothing")),
         ("max", _) => pick(std::cmp::Ordering::Greater).unwrap_or_else(|| unknown("max of nothing")),
         ("abs", _) => match rats[..] {
-            [x] => Num(if x.num < 0 { Rat::int(0).sub(x).unwrap_or(x) } else { x }),
+            [x] => Num(Rat { num: x.num.abs(), ..x }),
             _ => unknown("abs of nothing"),
         },
         ("div" | "mod", Some([_, 0])) => unknown("division by zero"),
-        ("div", Some([a, b])) => int(a.div_euclid(*b)),
-        ("mod", Some([a, b])) => int(a.rem_euclid(*b)),
+        // `i64::MIN` by -1 is the one quotient that does not fit; its remainder is 0.
+        ("div", Some([a, b])) => a.checked_div_euclid(*b).map(int).unwrap_or_else(|| unknown("too large")),
+        ("mod", Some([a, b])) => int(a.wrapping_rem_euclid(*b)),
         (part, Some([d])) if DATE_PARTS.contains(&part) => {
             let (y, m, day) = date::civil(*d);
             int(match part {
@@ -579,10 +638,13 @@ fn call(name: &str, vals: &[Value]) -> Value {
                 _ => date::weekday(*d),
             })
         }
-        ("date", Some([y, m, d])) => Date(date::date(*y, *m, *d)),
-        ("last_day", Some([y, m])) => Date(date::last_day(*y, *m)),
-        ("add_months", Some([d, n])) => Date(date::add_months(*d, *n)),
-        ("add_years", Some([d, n])) => Date(date::add_months(*d, 12 * n)),
+        ("date" | "last_day" | "add_months" | "add_years", Some(ns)) if !ns.iter().all(|n| DAYS.contains(n)) => {
+            day(None)
+        }
+        ("date", Some([y, m, d])) => day(Some(date::date(*y, *m, *d))),
+        ("last_day", Some([y, m])) => day(Some(date::last_day(*y, *m))),
+        ("add_months", Some([d, n])) => day(Some(date::add_months(*d, *n))),
+        ("add_years", Some([d, n])) => day(Some(date::add_months(*d, 12 * n))),
         (_, None) => unknown("not whole numbers"),
         _ => unknown(&format!("unknown function `{name}`")),
     }
@@ -607,10 +669,10 @@ fn binary(op: BinOp, l: Value, r: Value) -> Value {
     let days = |r: Rat| r.whole();
     match (op, &l, &r) {
         (BinOp::Add, Date(d), Num(n)) | (BinOp::Add, Num(n), Date(d)) => {
-            return days(*n).map(|n| Date(d + n)).unwrap_or_else(|| unknown("not whole days"));
+            return days(*n).map(|n| day(d.checked_add(n))).unwrap_or_else(|| unknown("not whole days"));
         }
         (BinOp::Sub, Date(d), Num(n)) => {
-            return days(*n).map(|n| Date(d - n)).unwrap_or_else(|| unknown("not whole days"));
+            return days(*n).map(|n| day(d.checked_sub(n))).unwrap_or_else(|| unknown("not whole days"));
         }
         (BinOp::Sub, Date(a), Date(b)) => return Num(Rat::int((a - b).into())),
         _ => {}
@@ -739,6 +801,94 @@ mod tests {
         let s = run(src, "m.total", &[("supplies", list)]);
         assert_eq!(s["n"].value.to_string(), "3");
         assert_eq!(s["none_third"].value, Value::Bool(true));
+    }
+
+    /// A value is right or said to be unknown – never a wrong number, never a panic.
+    fn too_large(v: &Value) -> bool {
+        matches!(v, Value::Unknown(why) if why.contains("too large"))
+    }
+
+    #[test]
+    fn a_number_too_large_is_not_zero() {
+        let nines = "9".repeat(40);
+        assert_eq!(Rat::parse(&nines), None);
+        assert_eq!(Rat::parse(&format!("-{nines}")), None);
+        assert_eq!(Rat::parse(&format!("0.{nines}")), None);
+        assert!(too_large(&parse_input("decimal", &nines)));
+        assert!(too_large(&parse_input("decimal", &format!("{nines} %"))));
+        assert_eq!(parse_input("decimal", "many"), unknown("`many` is not a number"));
+        // Zeros in front and at the end do not count.
+        assert_eq!(Rat::parse(&"0".repeat(50)), Some(Rat::int(0)));
+        assert_eq!(Rat::parse(&format!("{}7.5{}", "0".repeat(50), "0".repeat(50))), Rat::new(15, 2));
+        // Written in a rule, too.
+        let s = run(&format!("module m norm n {{ rule r : decimal = {nines} rule b : bool = r > 1 }}"), "m.n", &[]);
+        assert!(too_large(&s["r"].value) && too_large(&s["b"].value), "{:?}", s["r"].value);
+    }
+
+    #[test]
+    fn compares_exactly_whatever_the_size() {
+        let large = Rat::parse(&format!("1{}", "0".repeat(21))).unwrap();
+        let small = Rat::parse(&format!("0.{}1", "0".repeat(20))).unwrap();
+        let minus = |r: Rat| Rat::int(0).sub(r).unwrap();
+        assert!(large > small && small < large && minus(large) < minus(small) && minus(large) < small);
+        let max = i128::MAX;
+        let r = |n, d| Rat::new(n, d).unwrap();
+        assert!(r(max, max - 1) < r(max - 1, max - 2), "1 + 1/(max-1) and 1 + 1/(max-2)");
+        assert!(r(-max, max - 1) > r(1 - max, max - 2));
+        assert_eq!(r(max, max - 1).cmp(&r(max, max - 1)), std::cmp::Ordering::Equal);
+        // As cross-multiplication says where that fits.
+        for (a, b) in (-12..=12).flat_map(|a| (1..=9).map(move |b| (a, b))) {
+            for (c, d) in (-12..=12).flat_map(|c| (1..=9).map(move |d| (c, d))) {
+                assert_eq!(r(a, b).cmp(&r(c, d)), (a * d).cmp(&(c * b)), "{a}/{b} and {c}/{d}");
+            }
+        }
+        let src = "module m norm n { input x : decimal input y : decimal rule gt : bool = x > y rule m : decimal = max(x, y) }";
+        let s = run(src, "m.n", &[("x", &large.to_string()), ("y", &small.to_string())]);
+        assert_eq!(s["gt"].value, Value::Bool(true));
+        assert_eq!(s["m"].value, Value::Num(large));
+    }
+
+    #[test]
+    fn writes_every_fraction() {
+        let r = |n, d| Rat::new(n, d).unwrap().to_string();
+        assert_eq!(r(i128::MAX, 1), i128::MAX.to_string());
+        assert_eq!(r(i128::MAX, 2), "85070591730234615865843651857942052863.5");
+        assert_eq!(r(1, 1 << 126).len(), 2 + 126);
+        assert_eq!(r(i128::MAX, 3), "≈ 56713727820156410577229101238628035242.333333");
+        assert_eq!(r(-2, 3), "≈ -0.666667");
+        assert_eq!(r(29_999_999, 3), "≈ 9999999.666667");
+        assert_eq!(r(29_999_999, 30_000_000 - 3), "≈ 1.000000");
+        assert_eq!(r(-1, 3_000_000_000), "≈ 0.000000");
+    }
+
+    #[test]
+    fn rounding_and_dates_too_large_are_unknown() {
+        let src = "module m norm n {
+            input x : decimal input i : int input d : date
+            rule halves : decimal = round(x, 0.01)
+            rule down : decimal = round_down(x, 0.01)
+            rule quotient : int = div(i, -1)
+            rule rest : int = mod(i, -1)
+            rule later : date = d + i
+            rule earlier : date = d - i
+            rule months : date = add_months(d, i)
+            rule years : date = add_years(d, i)
+            rule built : date = date(i, 1, 1)
+            rule last : date = last_day(i, 2)
+        }";
+        let large = i128::MAX.to_string();
+        for i in [i64::MAX, i64::MIN] {
+            let s = run(src, "m.n", &[("x", &large), ("i", &i.to_string()), ("d", "2026-01-31")]);
+            for rule in ["halves", "down", "later", "earlier", "months", "years", "built", "last"] {
+                assert!(too_large(&s[rule].value), "{rule}: {:?}", s[rule].value);
+            }
+            assert_eq!(s["rest"].value, Value::Num(Rat::int(0)));
+        }
+        let s = run(src, "m.n", &[("i", &i64::MIN.to_string())]);
+        assert!(too_large(&s["quotient"].value), "{:?}", s["quotient"].value);
+        // What is far away but fits still counts.
+        let s = run(src, "m.n", &[("i", "1000"), ("d", "2026-01-31")]);
+        assert_eq!(s["years"].value.to_string(), "3026-01-31");
     }
 
     #[test]

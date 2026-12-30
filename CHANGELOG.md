@@ -8,6 +8,13 @@ here; the commits between their tags say what changed.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A norm never computes with a wrong number because one is too large.** A number that did not fit was read as 0,
+  rounding could give 0, and comparisons, dates and the way fractions are written could overflow – a wrong result in a
+  release build, a panic otherwise. Comparing and writing now work at every size; everything else that does not fit is
+  unknown, with the reason. Amounts of everyday size were not affected.
+
 ## [0.7.0] – 2026-12-28
 
 The licences of everything others made come along with the program, the web editor and the extension, and falkOSS's own
