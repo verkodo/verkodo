@@ -568,6 +568,26 @@ impl R<'_> {
                     self.f.text(")")
                 )
             }
+            ExprKind::List(elements) => {
+                let parts: Vec<String> = elements
+                    .iter()
+                    .map(|el| {
+                        let mut out = self.expr(file, &el.value);
+                        if let Some((var, list)) = &el.over {
+                            let var = self.f.text(&var.text);
+                            out += &format!(" {} {var} {} {}", self.t("for_each"), self.t("in"), self.expr(file, list));
+                        }
+                        if let Some(f) = &el.filter {
+                            out += &format!(" {} {}", self.t("where"), self.expr(file, f));
+                        }
+                        out
+                    })
+                    .collect();
+                let simple = elements.iter().all(|el| el.over.is_none() && el.filter.is_none());
+                let sep = if simple { " ".into() } else { self.f.linebreak().to_string() };
+                let sep = format!("{}{sep}", self.f.text(","));
+                format!("{}{}{}", self.f.text("["), parts.join(&sep), self.f.text("]"))
+            }
             ExprKind::Table(tbl) => {
                 let mut out = format!("{} {}", self.t("by"), self.expr(file, &tbl.subject));
                 for r in &tbl.rows {

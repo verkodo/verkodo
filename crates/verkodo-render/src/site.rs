@@ -393,7 +393,7 @@ impl<'a> R<'a> {
         };
         let mut extra = String::new();
         match ty {
-            Ty::Enum(e) => {
+            Ty::Enum(e) | Ty::List(e) if self.a.symbols[e].kind == SymKind::Enum => {
                 let values: Vec<String> = children(e, SymKind::Value)
                     .into_iter()
                     .map(|v| {

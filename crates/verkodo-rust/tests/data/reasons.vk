@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+module test.reasons original en
+
+unit party { label en "party" }
+
+enum reason {
+  label en "why a booking is refused"
+  value too_few { label en "fewer than two lines" }
+  value empty_line { label en "a line without an amount" }
+  value unbalanced { label en "some party's lines do not add up to zero" }
+}
+
+record posting {
+  label en "line"
+  field owner : party { label en "whose books" }
+  field amount : int { label en "amount, debit above zero" }
+}
+
+record gap {
+  label en "what a party's lines are off by"
+  field owner : party { label en "party" }
+  field off : int { label en "sum of its lines" }
+  field share : decimal { label en "part of all" }
+}
+
+record report {
+  label en "outcome"
+  field reasons : list reason { label en "reasons" }
+  field worst : gap { label en "the first line's gap" }
+  field fine : bool { label en "no reason" }
+}
+
+norm booking {
+  label en "booking"
+  input postings : list posting { label en "lines" }
+  input waived : list reason { label en "reasons that do not matter here" }
+  input first : posting { label en "line to compare with" }
+  input strict : bool { label en "strict" }
+
+  constant all_reasons : list reason = [reason.too_few, reason.empty_line, reason.unbalanced] { label en "all" }
+  constant nobody : posting = posting(owner = 0 party, amount = 0) { label en "nobody" }
+
+  rule found : list reason {
+    label en "reasons, waived or not"
+    default [
+      reason.too_few where count(p in postings) < 2,
+      reason.empty_line where any(p.amount == 0 for p in postings),
+      reason.unbalanced where any(sum(q.amount for q in postings where q.owner == p.owner) != 0 for p in postings)
+    ]
+  }
+  rule reasons : list reason {
+    label en "reasons"
+    default [r for r in found where not any(w == r for w in waived)]
+    unless strict then found
+  }
+  rule valid : bool { label en "valid" default count(r in reasons) == 0 }
+  rule gaps : list gap {
+    label en "gaps"
+    default [
+      gap(owner = p.owner, off = sum(q.amount for q in postings where q.owner == p.owner), share = p.amount / 4)
+        for p in postings where p.amount > 0,
+      gap(owner = first.owner, off = 0, share = 0.5) where strict
+    ]
+    unless count(p in postings) > 3 then []
+  }
+  rule own : list posting { label en "lines of the first's owner" default [p for p in postings where p.owner == first.owner and p.amount != 1] }
+  rule parties : list party { label en "parties" default [p.owner for p in own] }
+  rule pair : list posting { label en "two" default [first, posting(amount = first.amount + 1, owner = nobody.owner)] }
+  rule pick : posting { label en "one or the other" default first unless strict then nobody }
+  rule picked : int { label en "a field of a record computed" default pick.amount + count(x in pair) }
+  rule outcome : report {
+    label en "outcome"
+    default report(
+      reasons = reasons,
+      worst = gap(owner = pick.owner, off = -first.amount, share = 25 %),
+      fine = valid)
+  }
+  rule level : list reason { label en "by a table" by first.amount up to 0: [] up to 10: waived otherwise: all_reasons }
+  rule both : list reason { label en "chained" default [all for all in level, r for r in outcome.reasons, r for r in if strict then waived else []] }
+}
+
+norm batch {
+  label en "uses another norm"
+  input lines : list posting { label en "lines" }
+  rule why : list reason {
+    label en "reasons of the first check"
+    default booking.reasons(postings = lines, waived = [reason.too_few], first = booking.nobody, strict = false)
+  }
+  rule fine : bool {
+    label en "nothing found"
+    default not any(r != reason.too_few for r in booking.found(postings = [l for l in lines where l.amount > 0], waived = [], first = posting(owner = 1 party, amount = 2), strict = true))
+  }
+}

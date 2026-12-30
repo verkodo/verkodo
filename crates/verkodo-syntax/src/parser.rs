@@ -1041,6 +1041,33 @@ impl Parser<'_> {
                 self.expect(&Tok::RParen, "`)`");
                 Expr { kind: ExprKind::Paren(Box::new(e)), span: span.to(end) }
             }
+            Tok::LBracket => {
+                self.bump();
+                let mut elements = Vec::new();
+                while !self.at(&Tok::RBracket) {
+                    let value = self.expr();
+                    let mut over = None;
+                    if self.at_kw("for") {
+                        self.bump();
+                        let var = self.name();
+                        self.expect_kw("in");
+                        let list = self.expr();
+                        over = var.map(|v| (v, list));
+                    }
+                    let filter = self.at_kw("where").then(|| {
+                        self.bump();
+                        self.expr()
+                    });
+                    elements.push(Element { value, over, filter });
+                    if !self.at(&Tok::Comma) {
+                        break;
+                    }
+                    self.bump();
+                }
+                let end = self.span();
+                self.expect(&Tok::RBracket, "`]`");
+                Expr { kind: ExprKind::List(elements), span: span.to(end) }
+            }
             Tok::Ident(k) if k == "true" || k == "false" => {
                 self.bump();
                 Expr { kind: ExprKind::Bool(k == "true"), span }

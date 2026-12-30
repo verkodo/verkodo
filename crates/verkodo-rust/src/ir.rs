@@ -12,7 +12,7 @@ use verkodo_core::eval::{Rat, literal};
 use verkodo_core::types::Ty;
 use verkodo_core::{Analysis, Loc, Sources, SymKind, Target};
 use verkodo_lean::fractional;
-use verkodo_syntax::ast::{Aggregate, BinOp, Expr, ExprKind, Item, MemberKind, Path, RowKey, Table, UnOp};
+use verkodo_syntax::ast::{Aggregate, BinOp, Element, Expr, ExprKind, Item, MemberKind, Path, RowKey, Table, UnOp};
 
 /// An expression; `fallible` if computing it can fail, because a number does not fit or a division is by zero.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +83,17 @@ pub enum Kind {
     All(Rows, Box<Ex>),
     Count(Rows, Option<Box<Ex>>),
     Sum(Rows, Option<Box<Ex>>, Box<Ex>),
+    /// A record with its fields.
+    Record(usize, Vec<(usize, Ex)>),
+    List(Vec<Part>),
+}
+
+/// A part of a list: a value – once if `keep` holds, or `over` other elements for each of which it holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Part {
+    pub value: Ex,
+    pub over: Option<Rows>,
+    pub keep: Option<Ex>,
 }
 
 /// The elements an aggregate goes through: those of `list`, only those whose fields equal a key, or only the first
@@ -91,7 +102,8 @@ pub enum Kind {
 pub struct Rows {
     pub var: String,
     pub list: Box<Ex>,
-    pub record: usize,
+    /// What the elements are of: a record, an enumeration or a unit.
+    pub of: usize,
     /// By the field, each field once.
     pub key: Vec<Join>,
     /// The fields what is asked of an element depends on, if asking it once for each of their values is enough.
@@ -137,10 +149,13 @@ impl Program {
         let mut found: BTreeMap<usize, BTreeSet<Vec<usize>>> = BTreeMap::new();
         for r in &self.rules {
             r.body.visit(&mut |e| {
-                if let Kind::Any(rows, _) | Kind::All(rows, _) | Kind::Count(rows, _) | Kind::Sum(rows, ..) = &e.kind
-                    && !rows.index().is_empty()
-                {
-                    found.entry(rows.record).or_default().insert(rows.index());
+                let all: Vec<&Rows> = match &e.kind {
+                    Kind::Any(r, _) | Kind::All(r, _) | Kind::Count(r, _) | Kind::Sum(r, ..) => vec![r],
+                    Kind::List(parts) => parts.iter().filter_map(|p| p.over.as_ref()).collect(),
+                    _ => vec![],
+                };
+                for rows in all.into_iter().filter(|r| !r.index().is_empty()) {
+                    found.entry(rows.of).or_default().insert(rows.index());
                 }
             });
         }
@@ -149,6 +164,20 @@ impl Program {
 }
 
 impl Rows {
+    /// The elements of a list; what is `wanted` of them and can be looked up is taken out there.
+    fn of(var: String, list: Ex, of: usize, wanted: &mut Vec<Ex>) -> Rows {
+        let mut key: Vec<Join> = Vec::new();
+        wanted.retain(|e| match join(e, &var) {
+            Some(j) if key.iter().all(|k| k.field != j.field) => {
+                key.push(j);
+                false
+            }
+            _ => true,
+        });
+        key.sort_by_key(|k| k.field);
+        Rows { var, list: Box::new(list), of, key, distinct: Vec::new() }
+    }
+
     /// Asks once for each value of the fields that matter, where a sum or the like is asked for – what can fail.
     fn once(&mut self, asked: &Ex) {
         let mut fields = BTreeSet::new();
@@ -190,7 +219,11 @@ impl Ex {
             | Kind::Least(x, y)
             | Kind::Greatest(x, y) => vec![x, y],
             Kind::If(c, x, y) => vec![c, x, y],
-            Kind::Apply(_, args) => args.iter().map(|(_, x)| x).collect(),
+            Kind::Apply(_, args) | Kind::Record(_, args) => args.iter().map(|(_, x)| x).collect(),
+            Kind::List(parts) => parts
+                .iter()
+                .flat_map(|p| p.over.iter().flat_map(rows).chain(&p.keep).chain([&p.value]).collect::<Vec<_>>())
+                .collect(),
             Kind::Match(s, arms, rest) => {
                 std::iter::once(s.as_ref()).chain(arms.iter().map(|(_, x)| x)).chain(rest.as_deref()).collect()
             }
@@ -208,7 +241,7 @@ impl Ex {
         }
     }
 
-    fn mentions(&self, var: &str) -> bool {
+    pub fn mentions(&self, var: &str) -> bool {
         let mut found = false;
         self.visit(&mut |e| found |= matches!(&e.kind, Kind::Var(v) if v == var));
         found
@@ -236,8 +269,8 @@ struct Lower<'a> {
     ws: &'a Sources,
     a: &'a Analysis,
     file: usize,
-    /// The elements of the aggregates around the expression, with their records.
-    locals: Vec<(String, usize)>,
+    /// The elements of the aggregates around the expression, with their types.
+    locals: Vec<(String, Ty)>,
     /// Rules met: none while being read, then whether they can fail, or why they cannot be written.
     state: HashMap<usize, Option<Lowered<bool>>>,
     program: Program,
@@ -283,9 +316,6 @@ impl Lower<'_> {
             }
         }
         let ty = self.writable(self.member_ty(sym))?;
-        if matches!(ty, Ty::Record(_) | Ty::List(_)) {
-            return Err("its value is a record or a list".into());
-        }
         let want = kind_of(ty);
         let mut body = match &n.members[member].kind {
             MemberKind::Constant(e) => self.conv(e, want)?,
@@ -321,6 +351,7 @@ impl Lower<'_> {
                 }
                 Ok(t)
             }
+            Ty::Nil => Ok(t),
             Ty::Unknown => Err("of unknown type".into()),
         }
     }
@@ -399,8 +430,9 @@ impl Lower<'_> {
             ExprKind::Aggregate(agg) => self.aggregate(e, agg)?,
             ExprKind::Apply(p, args) => {
                 let target = self.target(p)?;
-                let fallible = self.uses(target)?;
-                let ty = self.writable(self.member_ty(target))?;
+                let record = self.a.symbols[target].kind == SymKind::Record;
+                let fallible = !record && self.uses(target)?;
+                let ty = self.writable(if record { Ty::Record(target) } else { self.member_ty(target) })?;
                 if self.a.symbols[target].kind == SymKind::Constant {
                     return Ok(Ex::new(Kind::Constant(target), ty, fallible));
                 }
@@ -413,8 +445,10 @@ impl Lower<'_> {
                     given.push((*i, typed(self.conv(x, kind_of(ty))?, ty)));
                 }
                 let fallible = fallible || given.iter().any(|(_, x)| x.fallible);
-                Ex::new(Kind::Apply(target, given), ty, fallible)
+                let kind = if record { Kind::Record(target, given) } else { Kind::Apply(target, given) };
+                Ex::new(kind, ty, fallible)
             }
+            ExprKind::List(elements) => self.list(e, elements)?,
             ExprKind::Table(t) => self.table(e, t)?,
         })
     }
@@ -435,8 +469,8 @@ impl Lower<'_> {
     fn reference(&mut self, p: &Path) -> Lowered<Ex> {
         let base = match self.a.refs.get(&(self.file, p.span)).cloned() {
             Some(Target::Local { name, .. }) => {
-                let record = self.locals.iter().rev().find(|(n, _)| *n == name).ok_or("no such element")?.1;
-                Ex::new(Kind::Var(name), Ty::Record(record), false)
+                let ty = self.locals.iter().rev().find(|(n, _)| *n == name).ok_or("no such element")?.1;
+                Ex::new(Kind::Var(name), ty, false)
             }
             Some(Target::Symbol(s)) => {
                 let ty = self.member_ty(s);
@@ -533,9 +567,9 @@ impl Lower<'_> {
 
     fn aggregate(&mut self, e: &Expr, agg: &Aggregate) -> Lowered<Ex> {
         let list = self.expr(&agg.list)?;
-        let Ty::List(record) = list.ty else { return Err("it goes through something that is no list".into()) };
+        let Ty::List(of) = list.ty else { return Err("it goes through something that is no list".into()) };
         let var = agg.var.text.clone();
-        self.locals.push((var.clone(), record));
+        self.locals.push((var.clone(), self.a.element(of)));
         let filter = agg.filter.as_ref().map(|f| self.expr(f)).transpose();
         let body = match (self.kind(e), &agg.body) {
             (Ok(kind), Some(b)) => self.conv(b, kind).map(Some),
@@ -553,18 +587,11 @@ impl Lower<'_> {
         if func == "any" {
             conjuncts(body.take().ok_or("`any` of nothing")?, &mut wanted);
         }
-        let mut key: Vec<Join> = Vec::new();
-        wanted.retain(|e| match join(e, &var) {
-            Some(j) if key.iter().all(|k| k.field != j.field) => {
-                key.push(j);
-                false
-            }
-            _ => true,
-        });
-        key.sort_by_key(|k| k.field);
-        let mut rows = Rows { var, list: Box::new(list), record, key, distinct: Vec::new() };
+        let mut rows = Rows::of(var, list, of, &mut wanted);
         let wanted = wanted.into_iter().reduce(and);
-        let fallible = wanted.as_ref().is_some_and(|w| w.fallible) || body.as_ref().is_some_and(|b| b.fallible);
+        let fallible = rows.list.fallible
+            || wanted.as_ref().is_some_and(|w| w.fallible)
+            || body.as_ref().is_some_and(|b| b.fallible);
         let b = Box::new;
         Ok(match (func, body) {
             ("any", _) => {
@@ -589,6 +616,41 @@ impl Lower<'_> {
         })
     }
 
+    fn list(&mut self, e: &Expr, elements: &[Element]) -> Lowered<Ex> {
+        let mut parts = Vec::new();
+        for el in elements {
+            let over = match &el.over {
+                None => None,
+                Some((var, list)) => {
+                    let list = self.expr(list)?;
+                    let Ty::List(of) = list.ty else { return Err("it goes through something that is no list".into()) };
+                    self.locals.push((var.text.clone(), self.a.element(of)));
+                    Some((var.text.clone(), list, of))
+                }
+            };
+            let keep = el.filter.as_ref().map(|f| self.expr(f)).transpose();
+            let value = self.kind(&el.value).and_then(|kind| self.conv(&el.value, kind));
+            if over.is_some() {
+                self.locals.pop();
+            }
+            let (value, mut keep) = (value?, keep?);
+            let over = over.map(|(var, list, of)| {
+                let mut wanted = Vec::new();
+                if let Some(k) = keep.take() {
+                    conjuncts(k, &mut wanted);
+                }
+                let rows = Rows::of(var, list, of, &mut wanted);
+                keep = wanted.into_iter().reduce(and);
+                rows
+            });
+            parts.push(Part { value, over, keep });
+        }
+        let ty = self.ty(e)?;
+        let mut all = Ex::new(Kind::List(parts), ty, false);
+        all.fallible = all.children().iter().any(|x| x.fallible);
+        Ok(all)
+    }
+
     fn table(&mut self, e: &Expr, t: &Table) -> Lowered<Ex> {
         let kind = self.kind(e)?;
         let mut all = vec![&t.subject];
@@ -607,7 +669,7 @@ impl Lower<'_> {
             if !all && otherwise.is_none() {
                 return Err("its table leaves values out".into());
             }
-            let ty = arms.first().map(|(_, x)| x.ty).ok_or("an empty table")?;
+            let ty = arms.iter().map(|(_, x)| x.ty).reduce(common).ok_or("an empty table")?;
             let fallible = subject.fallible
                 || arms.iter().any(|(_, x)| x.fallible)
                 || otherwise.as_ref().is_some_and(|x| x.fallible);
@@ -733,8 +795,18 @@ fn or(x: Ex, y: Ex) -> Ex {
     Ex::new(Kind::Or(Box::new(x), Box::new(y)), Ty::Bool, f)
 }
 
+/// The type of what is one or the other, where one may be the empty list.
+fn common(x: Ty, y: Ty) -> Ty {
+    if x == Ty::Nil { y } else { x }
+}
+
+/// Whether a value of this type is held by what it is part of, rather than copied.
+pub fn is_large(t: Ty) -> bool {
+    matches!(t, Ty::Record(_) | Ty::List(_) | Ty::Nil)
+}
+
 fn choose(c: Ex, x: Ex, y: Ex) -> Ex {
-    let (f, ty) = (c.fallible || x.fallible || y.fallible, x.ty);
+    let (f, ty) = (c.fallible || x.fallible || y.fallible, common(x.ty, y.ty));
     Ex::new(Kind::If(Box::new(c), Box::new(x), Box::new(y)), ty, f)
 }
 
@@ -754,8 +826,9 @@ fn depends(e: &Ex, var: &str, fields: &mut BTreeSet<usize>) -> bool {
         Kind::Var(v) => v != var,
         Kind::Field(x, f) if matches!(&x.kind, Kind::Var(v) if v == var) => {
             fields.insert(*f);
-            !matches!(e.ty, Ty::Record(_) | Ty::List(_))
+            !is_large(e.ty)
         }
+        Kind::List(parts) if parts.iter().any(|p| p.over.as_ref().is_some_and(|r| r.var == var)) => false,
         // An aggregate inside with a variable of the same name: not worth telling apart.
         Kind::Any(r, _) | Kind::All(r, _) | Kind::Count(r, _) | Kind::Sum(r, ..) if r.var == var => false,
         _ => e.children().into_iter().all(|c| depends(c, var, fields)),

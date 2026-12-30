@@ -304,8 +304,8 @@ An **enumeration** has a fixed set of values, each with its labels; an input of 
 (`established == residence.domestic`) and compared with `==` and `!=`. A **unit** is an amount other than money:
 `30 km`; only amounts of the same unit add up or compare, an amount times a number stays an amount, and an amount
 divided by its unit is a number (`distance / 1 km`). A unit is found by its name in any module, as long as only one
-declares it. A **record** groups fields: an input may be one record (`owner.age`) or a list of records
-(`input supplies : list supply`). Types of other modules are named by their path (`de.ustg.p1.supply`).
+declares it. A **record** groups fields: an input may be one record (`owner.age`) or a list
+(`input supplies : list supply`); lists hold records, values of an enumeration or amounts of a unit. Types of other modules are named by their path (`de.ustg.p1.supply`).
 
 Over a list, `sum`, `count`, `all` and `any`, each with an optional `where`:
 
@@ -315,8 +315,26 @@ rule many : int = count(s in supplies)
 rule none_abroad : bool = all(s.kind == residence.domestic for s in supplies)
 ```
 
+A rule may also give a record or a list. A record is written with all its fields, by name; a list in brackets, where
+each part is a value, a value only `where` something holds, or a value `for` each element of another list:
+
+```text
+rule reasons : list reason {
+  default [
+    reason.too_few where count(p in postings) < 2,
+    reason.empty_line where any(p.amount == 0 for p in postings)
+  ]
+  unless waived then []
+}
+rule valid : bool = count(r in reasons) == 0
+rule doubled : list posting = [posting(owner = p.owner, amount = 2 * p.amount) for p in postings where p.amount > 0]
+```
+
+So a check can say why it refuses, not only that it does. The elements keep their order; `[x for x in a, x for x in b]`
+is one list after the other. Whether a list is empty is asked with `count`; lists and records are not compared as a whole.
+
 In Lean an enumeration is an `inductive` type, a record a `structure`, a list a `List`; the aggregates are
-`List.filter`, `map` and `sum`, `length`, `all` and `any`.
+`List.filter`, `map` and `sum`, `length`, `all` and `any`, and the parts of a list are joined by `++`.
 
 ### Dates
 
@@ -449,8 +467,8 @@ under the old limits loses the exemption under the new ones with the same figure
 
 - Objects whose parameters mention a concept (the limit of a convergent sequence needs a proof that it converges);
   structures with several fields in mathematics.
-- The legal profile: a shorter way to write cases in Lean (all inputs of a norm are named); lists of other values
-  than records; several currencies; modules that use each other's norms in a circle.
+- The legal profile: a shorter way to write cases in Lean (all inputs of a norm are named); lists of plain
+  numbers, dates and truth values; several currencies; modules that use each other's norms in a circle.
 - Time: a case that spans versions (a calendar year across a change of law); transitional provisions; one
   function over all versions of a provision.
 - Translations: noticing that a translation is out of date once the original changes.

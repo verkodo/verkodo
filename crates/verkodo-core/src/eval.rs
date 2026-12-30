@@ -7,7 +7,9 @@ use std::fmt;
 
 use std::collections::BTreeMap;
 
-use verkodo_syntax::ast::{Aggregate, BinOp, Expr, ExprKind, Item, MemberKind, Name, Path, RowKey, Table, UnOp};
+use verkodo_syntax::ast::{
+    Aggregate, BinOp, Element, Expr, ExprKind, Item, MemberKind, Name, Path, RowKey, Table, UnOp,
+};
 
 use crate::analysis::{Analysis, DATE_PARTS, Loc, ROUNDING, SymKind, Target};
 use crate::date::{self, day_number, from_day_number};
@@ -364,7 +366,7 @@ fn from_json(a: &Analysis, ty: Ty, j: &serde_json::Value) -> Value {
                     .collect(),
             )
         }
-        (Ty::List(r), J::Array(xs)) => Value::List(xs.iter().map(|x| from_json(a, Ty::Record(r), x)).collect()),
+        (Ty::List(r), J::Array(xs)) => Value::List(xs.iter().map(|x| from_json(a, a.element(r), x)).collect()),
         (_, J::String(s)) => parse_value(a, ty, s),
         (_, J::Bool(b)) => parse_input("bool", &b.to_string()),
         (_, J::Number(n)) => parse_value(a, ty, &n.to_string()),
@@ -482,6 +484,7 @@ impl<'a> Eval<'a> {
             }
             ExprKind::Aggregate(agg) => self.aggregate(file, agg),
             ExprKind::Apply(p, args) => self.apply(file, p, args),
+            ExprKind::List(elements) => self.list(file, elements),
             ExprKind::Table(t) => self.table(file, t),
             ExprKind::Binary(op, x, y) => {
                 let l = self.expr(file, x);
@@ -581,10 +584,52 @@ impl<'a> Eval<'a> {
         }
     }
 
+    /// A list; not known if one of its elements, or whether it is one, is not.
+    fn list(&mut self, file: usize, elements: &[Element]) -> Value {
+        let mut out = Vec::new();
+        for el in elements {
+            let over = match &el.over {
+                None => vec![None],
+                Some((_, list)) => match self.expr(file, list) {
+                    Value::List(xs) => xs.into_iter().map(Some).collect(),
+                    u @ Value::Unknown(_) => return u,
+                    _ => return unknown("not a list"),
+                },
+            };
+            for x in over {
+                let local = el.over.as_ref().zip(x).map(|((var, _), x)| (var.text.clone(), x));
+                let depth = self.locals.len();
+                self.locals.extend(local);
+                let keep = el.filter.as_ref().map_or(Value::Bool(true), |f| self.expr(file, f));
+                let value = match keep {
+                    Value::Bool(true) => Some(self.expr(file, &el.value)),
+                    Value::Bool(false) => None,
+                    other => Some(other),
+                };
+                self.locals.truncate(depth);
+                match value {
+                    Some(u @ Value::Unknown(_)) => return u,
+                    other => out.extend(other),
+                }
+            }
+        }
+        Value::List(out)
+    }
+
     fn apply(&mut self, file: usize, p: &Path, args: &[(Name, Expr)]) -> Value {
         let Some(Target::Symbol(target)) = self.a.refs.get(&(file, p.span)).cloned() else {
             return unknown("no such rule");
         };
+        if self.a.symbols[target].kind == SymKind::Record {
+            let mut fields = BTreeMap::new();
+            for (name, x) in args {
+                match self.expr(file, x) {
+                    u @ Value::Unknown(_) => return u,
+                    v => fields.insert(name.text.clone(), v),
+                };
+            }
+            return Value::Record(fields);
+        }
         let mut given = HashMap::new();
         for (name, x) in args {
             let v = self.expr(file, x);
@@ -855,6 +900,31 @@ mod tests {
         let s = run(src, "m.total", &[("supplies", list)]);
         assert_eq!(s["n"].value.to_string(), "3");
         assert_eq!(s["none_third"].value, Value::Bool(true));
+    }
+
+    #[test]
+    fn gives_lists_and_records() {
+        let src = r#"module m
+            enum reason { value few value empty }
+            record line { field amount : int }
+            norm n {
+              input lines : list line
+              input limit : int
+              rule reasons : list reason = [reason.few where count(l in lines) < 2, reason.empty where any(l.amount == 0 for l in lines)]
+              rule more : list line = [line(amount = l.amount + 1) for l in lines where l.amount < limit, line(amount = 9)]
+              rule over : list line { default [] unless limit > 5 then more }
+            }"#;
+        let s = run(src, "m.n", &[("lines", r#"[{"amount": 0}]"#), ("limit", "1")]);
+        assert_eq!(s["more"].value.to_string(), "[{amount: 1}, {amount: 9}]");
+        assert_eq!(s["over"].value, Value::List(vec![]));
+        assert!(matches!(&s["reasons"].value, Value::List(all) if all.len() == 2));
+        // Whether an element belongs to the list is not known: nor, then, the list.
+        let s = run(src, "m.n", &[("lines", r#"[{"amount": 0}]"#)]);
+        assert!(matches!(s["more"].value, Value::Unknown(_)));
+        assert!(matches!(&s["reasons"].value, Value::List(all) if all.len() == 2));
+        // An empty list has no such element.
+        let s = run(src, "m.n", &[("lines", "[]")]);
+        assert_eq!(s["more"].value.to_string(), "[{amount: 9}]");
     }
 
     /// A value is right or said to be unknown – never a wrong number, never a panic.

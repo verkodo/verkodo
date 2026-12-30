@@ -13,6 +13,20 @@ record posting {
   field currency : currency { label en "currency" }
 }
 
+enum reason {
+  label en "why a booking is refused"
+  value too_few { label en "fewer than two lines" }
+  value empty_line { label en "a line without an amount" }
+  value unbalanced { label en "a party's lines do not add up to zero" }
+}
+
+record gap {
+  label en "what is missing to zero"
+  field owner : party { label en "whose books" }
+  field currency : currency { label en "currency" }
+  field off : int { label en "sum of the lines" }
+}
+
 norm booking {
   label en "Double entry"
   input postings : list posting { label en "lines" }
@@ -34,5 +48,16 @@ norm booking {
     default balanced
     unless too_few then false
     unless empty_line then false
+  }
+  rule reasons : list reason {
+    label en "why it is refused"
+    default [reason.too_few where too_few, reason.empty_line where empty_line, reason.unbalanced where not balanced]
+  }
+  rule gaps : list gap {
+    label en "for each line of a party that is not balanced, what is missing"
+    default [
+      gap(owner = p.owner, currency = p.currency, off = sum(q.amount for q in postings where q.owner == p.owner and q.currency == p.currency))
+        for p in postings where sum(q.amount for q in postings where q.owner == p.owner and q.currency == p.currency) != 0
+    ]
   }
 }

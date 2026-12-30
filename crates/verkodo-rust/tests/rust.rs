@@ -45,6 +45,7 @@ fn passes(name: &str, w: &Written, more: Option<&Path>) {
 const MERGE: (&str, &str) = ("merge.vk", include_str!("data/merge.vk"));
 const BOOKING: (&str, &str) = ("booking.vk", include_str!("data/booking.vk"));
 const TYPES: (&str, &str) = ("types.vk", include_str!("data/types.vk"));
+const REASONS: (&str, &str) = ("reasons.vk", include_str!("data/reasons.vk"));
 const MONEY: (&str, &str) = ("money.vk", include_str!("data/money.vk"));
 const USES: (&str, &str) = ("uses.vk", include_str!("data/uses.vk"));
 
@@ -86,6 +87,22 @@ fn fractions_money_rounding_and_dates() {
 }
 
 #[test]
+fn records_and_lists_as_values() {
+    for width in [Width::I64, Width::I128] {
+        let w = written(&[REASONS], width);
+        assert!(w.diags.is_empty(), "{:?}", w.diags);
+        let cases = w.cases.as_ref().unwrap();
+        assert_eq!(cases.noticed, cases.changes, "{:?}", cases.unnoticed);
+        passes(&format!("reasons-{}", width.name()), &w, None);
+    }
+    let taken = "module m original en\n unit km { label en \"km\" }\n norm n { label en \"n\" input w : list km { label en \"w\" }
+        rule a : list km { label en \"a\" default w } rule a_owned : int { label en \"b\" default 1 } }";
+    let (ws, a) = read(&[("m.vk", taken)]);
+    let why = write(&ws, &a, &Options { width: Width::I64, keys: vec![], cases: None }).unwrap_err();
+    assert_eq!(why, "`m.n.a_owned` has a name that is needed for the value of `m.n.a`");
+}
+
+#[test]
 fn units_that_only_name_things() {
     let (ws, a) = read(&[MERGE]);
     let keys = |k: &[(&str, &str)]| k.iter().map(|(n, t)| (n.to_string(), Key::parse(t).unwrap())).collect();
@@ -93,6 +110,12 @@ fn units_that_only_name_things() {
     let w = write(&ws, &a, &Options { width: Width::I64, keys: all, cases: Some("written_cases.rs".into()) }).unwrap();
     assert!(w.code.contains("pub struct Commit(pub [u8; 32]);"), "{}", w.code);
     passes("keys", &w, None);
+
+    // In the records and lists a rule gives, too.
+    let (ws, a) = read(&[BOOKING]);
+    let all = keys(&[("party", "u128"), ("currency", "[u8; 8]"), ("account", "u64")]);
+    let w = write(&ws, &a, &Options { width: Width::I64, keys: all, cases: Some("written_cases.rs".into()) }).unwrap();
+    passes("booking-keys", &w, None);
 
     let (ws, a) = read(&[TYPES]);
     let of = |name: &str| write(&ws, &a, &Options { width: Width::I64, keys: keys(&[(name, "u64")]), cases: None });

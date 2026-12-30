@@ -15,10 +15,10 @@ use verkodo_core::eval::{Rat, Value, evaluate_rule, evaluate_values, parse_value
 use verkodo_core::types::Ty;
 use verkodo_core::{Analysis, Loc, Sources};
 use verkodo_syntax::Span;
-use verkodo_syntax::ast::{BinOp, Expr, ExprKind, Item, MemberKind, RowKey, UnOp};
+use verkodo_syntax::ast::{BinOp, Element, Expr, ExprKind, Item, MemberKind, RowKey, UnOp};
 
 use crate::Cases;
-use crate::ir::{Kind, Program, fields, short, values};
+use crate::ir::{Kind, Program, fields, is_large, short, values};
 use crate::lean::reachable;
 use crate::rust::{Printer, camel, fraction, ident, module};
 
@@ -331,7 +331,7 @@ impl<'a> Search<'a> {
             ),
             Ty::List(r) => {
                 let n = self.below(4);
-                Json::Array((0..n).map(|_| self.make(Ty::Record(r))).collect())
+                Json::Array((0..n).map(|_| self.make(self.a.element(r))).collect())
             }
             Ty::Money | Ty::Decimal if self.below(4) > 0 => {
                 let n = self.below(self.fractions.len());
@@ -368,7 +368,7 @@ impl<'a> Search<'a> {
                     }
                 }
             }
-            (Ty::List(r), Json::Array(xs)) => xs.iter().for_each(|x| self.collect(x, Ty::Record(r), out)),
+            (Ty::List(r), Json::Array(xs)) => xs.iter().for_each(|x| self.collect(x, self.a.element(r), out)),
             _ => out.entry(t).or_default().push(v.clone()),
         }
     }
@@ -386,10 +386,10 @@ impl<'a> Search<'a> {
                 }
             }
             (Ty::List(r), Json::Array(xs)) => match self.below(6) {
-                0 => xs.push(self.make(Ty::Record(r))),
+                0 => xs.push(self.make(self.a.element(r))),
                 1 if !xs.is_empty() => {
                     let mut copy = xs[self.below(xs.len())].clone();
-                    self.change_at(&mut copy, Ty::Record(r), there);
+                    self.change_at(&mut copy, self.a.element(r), there);
                     xs.push(copy);
                 }
                 2 if !xs.is_empty() => {
@@ -398,9 +398,9 @@ impl<'a> Search<'a> {
                 }
                 _ if !xs.is_empty() => {
                     let n = self.below(xs.len());
-                    self.change_at(&mut xs[n], Ty::Record(r), there);
+                    self.change_at(&mut xs[n], self.a.element(r), there);
                 }
-                _ => xs.push(self.make(Ty::Record(r))),
+                _ => xs.push(self.make(self.a.element(r))),
             },
             (_, v) => {
                 let same = there.get(&t).map_or(&[][..], |x| x);
@@ -426,7 +426,7 @@ impl<'a> Search<'a> {
             let mut given = Vec::new();
             for (name, t) in &self.inputs {
                 let (field, value) = (ident(name), self.literal(&case[name], *t));
-                if matches!(t, Ty::Record(_) | Ty::List(_)) {
+                if is_large(*t) {
                     out += &format!("            let {field}: {} = {value};\n", self.ty(*t));
                     given.push(format!("{field}: &{field}"));
                 } else {
@@ -437,6 +437,7 @@ impl<'a> Search<'a> {
             for (r, v) in self.rules.iter().zip(results) {
                 let rule = self.program.rule(*r);
                 let value = self.value(v, self.printer.ty_of(*r));
+                let value = if is_large(self.printer.ty_of(*r)) { format!("&{value}") } else { value };
                 let value = if rule.is_some_and(|r| r.body.fallible) { format!("Ok({value})") } else { value };
                 out += &format!("            assert_eq!(rules.{}(), {value}, \"case {n}\");\n", ident(short(a, *r)));
             }
@@ -473,7 +474,7 @@ impl<'a> Search<'a> {
                 format!("{} {{ {} }}", self.ty(t), parts.join(", "))
             }
             (Ty::List(r), Json::Array(xs)) => {
-                let items: Vec<String> = xs.iter().map(|x| self.literal(x, Ty::Record(r))).collect();
+                let items: Vec<String> = xs.iter().map(|x| self.literal(x, self.a.element(r))).collect();
                 format!("vec![{}].into()", items.join(", "))
             }
             (Ty::Enum(_), Json::String(s)) => format!("{}::{}", self.ty(t), camel(s)),
@@ -497,6 +498,21 @@ impl<'a> Search<'a> {
         match (v, t) {
             (Value::Enum(_), _) => format!("{}::{}", self.ty(t), camel(&v.show(self.a))),
             (Value::Date(d), _) => format!("rt::Date({d})"),
+            (Value::Record(all), Ty::Record(r)) => {
+                let field = |f| {
+                    format!(
+                        "{}: {}",
+                        ident(short(self.a, f)),
+                        self.value(&all[short(self.a, f)], self.printer.ty_of(f))
+                    )
+                };
+                let all: Vec<String> = fields(self.a, r).into_iter().map(field).collect();
+                format!("{} {{ {} }}", self.ty(t), all.join(", "))
+            }
+            (Value::List(xs), Ty::List(of)) => {
+                let all: Vec<String> = xs.iter().map(|x| self.value(x, self.a.element(of))).collect();
+                format!("{}::from(vec![{}])", self.ty(t).replace('<', "::<"), all.join(", "))
+            }
             (_, Ty::Quantity(u)) => format!("{}({})", self.ty(t), self.amount(u, &v.to_string())),
             (Value::Num(n), Ty::Money | Ty::Decimal) => fractional(*n, t),
             _ => v.to_string(),
@@ -702,6 +718,29 @@ fn variants(e: &Expr) -> Vec<((Span, String), Expr)> {
                 let mut agg = agg.clone();
                 agg.filter = None;
                 out.push(((f.span, "the whole `where` dropped".into()), with(ExprKind::Aggregate(agg))));
+            }
+        }
+        ExprKind::List(all) => {
+            for n in 0..all.len() {
+                let put = |change: &dyn Fn(&mut Element)| {
+                    let mut all = all.clone();
+                    change(&mut all[n]);
+                    ExprKind::List(all)
+                };
+                inside(&all[n].value, &|x| put(&|el| el.value = x.clone()));
+                if let Some(f) = &all[n].filter {
+                    inside(f, &|x| put(&|el| el.filter = Some(x.clone())));
+                }
+            }
+            for n in 0..all.len() {
+                let mut fewer = all.clone();
+                fewer.remove(n);
+                out.push(((all[n].value.span, "element dropped".into()), with(ExprKind::List(fewer))));
+                if let Some(f) = &all[n].filter {
+                    let mut always = all.clone();
+                    always[n].filter = None;
+                    out.push(((f.span, "the whole `where` dropped".into()), with(ExprKind::List(always))));
+                }
             }
         }
         ExprKind::Table(t) => {

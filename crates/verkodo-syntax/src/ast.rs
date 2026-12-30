@@ -370,8 +370,11 @@ pub enum ExprKind {
     Call(Path, Vec<Expr>),
     /// `sum(s.amount for s in supplies where s.taxable)`, `count(s in supplies where …)`, `all(…)`, `any(…)`.
     Aggregate(Box<Aggregate>),
-    /// A rule or constant of another norm, for inputs given by name: `total_turnover.total(taxable = x, …)`.
+    /// A rule or constant of another norm, for inputs given by name: `total_turnover.total(taxable = x, …)` – or a
+    /// record with its fields: `supply(amount = 5 EUR, …)`.
     Apply(Path, Vec<(Name, Expr)>),
+    /// A list: `[a, b where <condition>, s.kind for s in supplies where <condition>]`.
+    List(Vec<Element>),
     /// A table: a value by ranges of a number or by the values of an enumeration.
     Table(Box<Table>),
     Error,
@@ -384,6 +387,14 @@ pub struct Aggregate {
     pub body: Option<Expr>,
     pub var: Name,
     pub list: Expr,
+    pub filter: Option<Expr>,
+}
+
+/// A part of a list: a value – once if `filter` holds, or `over` a list for each of its elements for which it does.
+#[derive(Clone, Debug)]
+pub struct Element {
+    pub value: Expr,
+    pub over: Option<(Name, Expr)>,
     pub filter: Option<Expr>,
 }
 

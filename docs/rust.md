@@ -37,6 +37,8 @@ rules compute with, order or write as a number is refused.
 - `money`, `decimal` and percentages are exact fractions of two `i128`, as in the norm: nothing is rounded but where the
   rule says `round`, `round_down` or `round_up`. `Money::cents(1250)` is 12.50 euros, and `as_cents` gives the cents back,
   or nothing if there are parts of a cent.
+- A rule whose value is a record or a list is computed once and gives a reference (`&List<Reason>`); `<rule>_owned` computes
+  it anew and gives the value itself.
 - Whole numbers are `i64`, or `i128` with `--int i128`. A rule that adds, multiplies or divides returns a `Result`: a
   number that does not fit, also on the way to a sum, is `Error::TooLarge` – never a wrong number. A rule that only
   compares, looks up and counts returns the value itself.
@@ -67,6 +69,5 @@ is finite, the numbers of a norm are not.
 
 ## What is left out
 
-Everything a rule can say is written but: fractions of a unit (`way / 2` for a `km`; `way / 1 km` is a number and fine),
-and rules whose value is a record or a list. Such a rule is left out with a warning that names the reason, and so are the
-rules that use it.
+Everything a rule can say is written but fractions of a unit (`way / 2` for a `km`; `way / 1 km` is a number and fine).
+Such a rule is left out with a warning that names the reason, and so are the rules that use it.

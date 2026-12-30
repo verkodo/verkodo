@@ -736,7 +736,7 @@ impl Gen<'_> {
             Ty::Bool => "Bool".into(),
             Ty::Int | Ty::Date => "ℤ".into(),
             Ty::Enum(s) | Ty::Record(s) => self.name(s),
-            Ty::List(s) => format!("List {}", self.name(s)),
+            Ty::List(s) => format!("List {}", self.lean_ty(self.a.element(s))),
             _ => "ℚ".into(),
         }
     }
@@ -989,6 +989,12 @@ impl Gen<'_> {
                         stack.extend(agg.body.iter().chain(agg.filter.iter()));
                     }
                     ExprKind::Apply(_, args) => stack.extend(args.iter().map(|(_, x)| x)),
+                    ExprKind::List(elements) => {
+                        for el in elements {
+                            stack.push(&el.value);
+                            stack.extend(el.over.iter().map(|(_, list)| list).chain(&el.filter));
+                        }
+                    }
                     ExprKind::Table(t) => {
                         stack.push(&t.subject);
                         stack.extend(t.otherwise.iter());
@@ -1134,8 +1140,12 @@ impl Gen<'_> {
                         format!("{} := {}", ident(&name.text), self.conv(x, want))
                     })
                     .collect();
+                if self.a.symbols[*target].kind == SymKind::Record {
+                    return format!("({{ {} }} : {})", fields.join(", "), self.name(*target));
+                }
                 format!("({} {{ {} }})", self.name(*target), fields.join(", "))
             }
+            ExprKind::List(elements) => self.list(elements),
             ExprKind::Table(t) => self.table(e, t),
             ExprKind::Binary(op, x, y) => {
                 let k = match op {
@@ -1206,6 +1216,30 @@ impl Gen<'_> {
             (all_any, Some(b)) => format!("(({list}).{all_any} (fun {v} => {}))", self.lexpr(b)),
             _ => "sorry".into(),
         }
+    }
+
+    /// `[a, b]`; with conditions or over other lists, its parts one after the other: `[a] ++ (bif c then [b] else [])`.
+    fn list(&self, elements: &[Element]) -> String {
+        let value = |el: &Element| self.conv(&el.value, self.numk(&el.value));
+        if elements.iter().all(|el| el.over.is_none() && el.filter.is_none()) {
+            return format!("[{}]", elements.iter().map(value).collect::<Vec<_>>().join(", "));
+        }
+        let parts: Vec<String> = elements
+            .iter()
+            .map(|el| {
+                let (v, keep) = (value(el), el.filter.as_ref().map(|f| self.lexpr(f)));
+                match (&el.over, keep) {
+                    (None, None) => format!("[{v}]"),
+                    (None, Some(k)) => format!("(bif {k} then [{v}] else [])"),
+                    (Some((var, list)), keep) => {
+                        let (x, list) = (local(&var.text), self.lexpr(list));
+                        let list = keep.map_or(list.clone(), |k| format!("({list}.filter (fun {x} => {k}))"));
+                        format!("({list}.map (fun {x} => {v}))")
+                    }
+                }
+            })
+            .collect();
+        format!("({})", parts.join(" ++ "))
     }
 
     fn table(&self, e: &Expr, t: &Table) -> String {
@@ -1281,6 +1315,22 @@ impl Gen<'_> {
 mod tests {
     use super::*;
     use verkodo_core::analyze;
+
+    #[test]
+    fn exports_lists_and_records_as_values() {
+        let src = "module m\nenum c { value a value b }\nrecord r { field n : decimal field k : c }\nnorm n {\n \
+                   input xs : list r\n input ks : list c\n rule x : list c = [c.a, c.b]\n \
+                   rule y : list r = [r(n = 1, k = c.a) where count(z in xs) > 1, z for z in xs where z.k == c.b]\n}";
+        let ws = Sources::from_sources(vec![("m.vk".into(), src.into())]);
+        let a = verkodo_core::analyze(&ws);
+        assert!(a.diags.is_empty(), "{:?}", a.diags);
+        let code = &export(&ws, &a).0[0].code;
+        assert!(code.contains("ks : List c"), "{code}");
+        assert!(code.contains("[c.a, c.b]"), "{code}");
+        let y = "((bif decide (((i.xs).length : ℤ) > (1 : ℤ)) then [({ n := (1 : ℚ), k := c.a } : r)] else []) ++ \
+                 ((i.xs.filter (fun v_z => (v_z.k == c.b))).map (fun v_z => v_z)))";
+        assert!(code.contains(y), "{code}");
+    }
 
     #[test]
     fn literals_in_branches_are_fractions_if_one_is() {

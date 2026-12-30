@@ -11,7 +11,7 @@ use verkodo_lean::{dotted, ident, local};
 use verkodo_syntax::ast::BinOp;
 
 use crate::Width;
-use crate::ir::{Arith, Ex, Kind, Program, Rows, Rule, is_fraction, short, values};
+use crate::ir::{Arith, Ex, Kind, Part, Program, Rows, Rule, is_fraction, short, values};
 
 const RT: &str = include_str!("rt.lean");
 
@@ -83,6 +83,11 @@ pub fn rule(a: &Analysis, program: &Program, r: &Rule) -> String {
     }
 }
 
+/// Whether a list is written `[a, b]`.
+fn plain(parts: &[Part]) -> bool {
+    parts.iter().all(|p| p.over.is_none() && p.keep.is_none())
+}
+
 struct Printer<'a> {
     a: &'a Analysis,
     program: &'a Program,
@@ -98,7 +103,7 @@ impl Printer<'_> {
             Ty::Bool => "Bool".into(),
             Ty::Quantity(_) | Ty::Money | Ty::Decimal => "ℚ".into(),
             Ty::Enum(s) | Ty::Record(s) => dotted(&self.a.symbols[s].id),
-            Ty::List(s) => format!("(List {})", dotted(&self.a.symbols[s].id)),
+            Ty::List(s) => format!("(List {})", self.ty(self.a.element(s))),
             _ => "ℤ".into(),
         }
     }
@@ -155,7 +160,12 @@ impl Printer<'_> {
     }
 
     fn list(&self, r: &Rows, rust: bool) -> String {
-        let (list, v) = (self.pure(&r.list, rust), local(&r.var));
+        self.looked_up(self.pure(&r.list, rust), r, rust)
+    }
+
+    /// Those elements of `list` that are looked up.
+    fn looked_up(&self, list: String, r: &Rows, rust: bool) -> String {
+        let v = local(&r.var);
         if r.key.is_empty() {
             return list;
         }
@@ -171,19 +181,34 @@ impl Printer<'_> {
         format!("({list}.filter (fun {v} => {equal}))")
     }
 
-    /// The list as the Rust goes through it: perhaps only the first element for each key.
-    fn walked(&self, r: &Rows) -> String {
-        let list = self.list(r, true);
-        if r.distinct.is_empty() {
-            return list;
+    /// What the Rust makes of the elements it goes through – perhaps only the first for each key. If the list itself
+    /// can fail, it is computed first.
+    fn walk(&self, r: &Rows, of: impl Fn(String) -> String) -> String {
+        let of = |list: String| {
+            let list = self.looked_up(list, r, true);
+            of(if r.distinct.is_empty() { list } else { format!("(verkodo.rust.distinct {} {list})", self.key(r)) })
+        };
+        if r.list.fallible {
+            format!("({}.bind fun xs => {})", self.option(&r.list), of("xs".into()))
+        } else {
+            of(self.pure(&r.list, true))
         }
-        format!("(verkodo.rust.distinct {} {list})", self.key(r))
+    }
+
+    /// The step of a proof about what is computed first.
+    fn first(&self, x: &Ex, same: &str) -> String {
+        format!("refine verkodo.rust.Is.bind (a := {}) {} ?_; ", self.pure(x, false), self.proof(x, same))
+    }
+
+    /// The proof for that, from the proof for a list that is known.
+    fn walk_is(&self, r: &Rows, same: &str, proof: String) -> String {
+        if r.list.fallible { format!("(by {}exact {proof})", self.first(&r.list, same)) } else { proof }
     }
 
     fn key(&self, r: &Rows) -> String {
         let v = local(&r.var);
         let fields: Vec<String> = r.distinct.iter().map(|&f| format!("{v}.{}", ident(short(self.a, f)))).collect();
-        format!("(fun {v} : {} => ({}))", dotted(&self.a.symbols[r.record].id), fields.join(", "))
+        format!("(fun {v} : {} => ({}))", dotted(&self.a.symbols[r.of].id), fields.join(", "))
     }
 
     /// The proof for an `any` or `all`, which says that once for each key is enough where that is what the Rust does.
@@ -255,6 +280,31 @@ impl Printer<'_> {
             Kind::Sum(r, keep, x) => {
                 format!("({}.map (fun {} => {})).sum", self.filtered(r, keep.as_deref(), rust), local(&r.var), p(x))
             }
+            Kind::Record(s, given) => self.record(*s, given.iter().map(|(f, x)| (*f, p(x)))),
+            Kind::List(parts) if plain(parts) => {
+                format!("[{}]", parts.iter().map(|x| p(&x.value)).collect::<Vec<_>>().join(", "))
+            }
+            Kind::List(parts) => {
+                let parts: Vec<String> = parts.iter().map(|x| self.part(x, rust)).collect();
+                format!("({})", parts.join(" ++ "))
+            }
+        }
+    }
+
+    fn record(&self, of: usize, given: impl Iterator<Item = (usize, String)>) -> String {
+        let given: Vec<String> = given.map(|(f, x)| format!("{} := {x}", ident(short(self.a, f)))).collect();
+        format!("({{ {} }} : {})", given.join(", "), dotted(&self.a.symbols[of].id))
+    }
+
+    /// A part of a list, as a list of its own.
+    fn part(&self, part: &Part, rust: bool) -> String {
+        let value = self.pure(&part.value, rust);
+        match (&part.over, &part.keep) {
+            (None, None) => format!("[{value}]"),
+            (None, Some(k)) => format!("(bif {} then [{value}] else [])", self.pure(k, rust)),
+            (Some(r), keep) => {
+                format!("({}.map (fun {} => {value}))", self.filtered(r, keep.as_ref(), rust), local(&r.var))
+            }
         }
     }
 
@@ -324,24 +374,51 @@ impl Printer<'_> {
                 rows.extend(rest.as_ref().map(|x| format!("| _ => {}", o(x))));
                 format!("({}.bind fun a => match a with {})", o(s), rows.join(" "))
             }
-            Kind::Any(r, x) => format!("({} (fun {} => {}) {})", f("any"), local(&r.var), o(x), self.walked(r)),
-            Kind::All(r, x) => format!("({} (fun {} => {}) {})", f("all"), local(&r.var), o(x), self.walked(r)),
-            Kind::Count(r, keep) => format!(
-                "({} (fun {} => {}) {} 0)",
-                f("countFrom"),
-                local(&r.var),
-                keep.as_ref().map_or("some true".into(), |k| o(k)),
-                self.list(r, true)
-            ),
-            Kind::Sum(r, keep, x) => format!(
-                "({} {} (fun {v} => {}) (fun {v} => {}) {} 0)",
-                f("sumFrom"),
-                Self::fit(e),
-                keep.as_ref().map_or("some true".into(), |k| o(k)),
-                o(x),
-                self.list(r, true),
-                v = local(&r.var)
-            ),
+            Kind::Any(r, x) => {
+                self.walk(r, |list| format!("({} (fun {} => {}) {list})", f("any"), local(&r.var), o(x)))
+            }
+            Kind::All(r, x) => {
+                self.walk(r, |list| format!("({} (fun {} => {}) {list})", f("all"), local(&r.var), o(x)))
+            }
+            Kind::Field(x, name) => {
+                format!("({} (fun a => a.{}) {})", f("map"), ident(short(self.a, *name)), o(x))
+            }
+            Kind::Count(r, keep) => self.walk(r, |list| {
+                let keep = keep.as_ref().map_or("some true".into(), |k| o(k));
+                format!("({} (fun {} => {keep}) {list} 0)", f("countFrom"), local(&r.var))
+            }),
+            Kind::Sum(r, keep, x) => self.walk(r, |list| {
+                let (v, keep) = (local(&r.var), keep.as_ref().map_or("some true".into(), |k| o(k)));
+                format!("({} {} (fun {v} => {keep}) (fun {v} => {}) {list} 0)", f("sumFrom"), Self::fit(e), o(x))
+            }),
+            Kind::Record(s, given) => {
+                // As for the inputs of a norm: what can fail comes first.
+                let (mut head, mut fields) = (String::new(), Vec::new());
+                for (n, (f, x)) in given.iter().enumerate() {
+                    if x.fallible {
+                        head += &format!("({}).bind fun a{n} => ", o(x));
+                    }
+                    fields.push((*f, if x.fallible { format!("a{n}") } else { self.pure(x, true) }));
+                }
+                format!("({head}some {})", self.record(*s, fields.into_iter()))
+            }
+            Kind::List(parts) if plain(parts) => parts.iter().rev().fold("(some [])".into(), |rest, x| {
+                format!("({} (fun a l => a :: l) {} {rest})", f("map2"), o(&x.value))
+            }),
+            Kind::List(parts) => {
+                let one = |x: &Part| match (&x.over, &x.keep) {
+                    (None, None) => format!("({} (fun a => [a]) {})", f("map"), o(&x.value)),
+                    (None, Some(k)) => {
+                        format!("({} {} ({} (fun a => [a]) {}) (some []))", f("choose"), o(k), f("map"), o(&x.value))
+                    }
+                    (Some(r), keep) => self.walk(r, |list| {
+                        let (v, keep) = (local(&r.var), keep.as_ref().map_or("some true".into(), o));
+                        format!("({} (fun {v} => {keep}) (fun {v} => {}) {list})", f("collect"), o(&x.value))
+                    }),
+                };
+                let all = parts.iter().map(one);
+                all.reduce(|x, y| format!("({} (fun a b => a ++ b) {x} {y})", f("map2"))).unwrap_or_default()
+            }
             _ => unreachable!("cannot fail"),
         }
     }
@@ -400,11 +477,7 @@ impl Printer<'_> {
             Kind::Rule(s) => format!("({} i)", theorem(self.a, *s)),
             Kind::Constant(s) => theorem(self.a, *s),
             Kind::Apply(s, args) => {
-                let binds: String = args
-                    .iter()
-                    .filter(|(_, x)| x.fallible)
-                    .map(|(_, x)| format!("refine {}.bind ?_; ", p(x)))
-                    .collect();
+                let binds: String = args.iter().filter(|(_, x)| x.fallible).map(|(_, x)| self.first(x, same)).collect();
                 let last = if self.fails(*s) {
                     format!("(have h := {} _; {same}; exact h)", theorem(self.a, *s))
                 } else {
@@ -422,27 +495,62 @@ impl Printer<'_> {
                     .map(|x| format!("exact {}", p(x)))
                     .collect();
                 let subject = self.pure(s, false);
-                format!("(by refine {}.bind ?_; generalize {subject} = t; cases t; {})", p(s), cases.join("; "))
+                format!("(by {}generalize {subject} = t; cases t; {})", self.first(s, same), cases.join("; "))
             }
-            Kind::Any(r, x) => self.quantifier("any", r, x, same),
-            Kind::All(r, x) => self.quantifier("all", r, x, same),
-            Kind::Count(r, keep) => format!(
-                "({} (by {same}) (fun {} => {}))",
-                is("count"),
-                local(&r.var),
-                keep.as_ref().map_or("verkodo.rust.Is.pure rfl".into(), |k| p(k))
-            ),
+            Kind::Any(r, x) => self.walk_is(r, same, self.quantifier("any", r, x, same)),
+            Kind::All(r, x) => self.walk_is(r, same, self.quantifier("all", r, x, same)),
+            Kind::Field(x, name) => {
+                let of = self.ty(x.ty);
+                format!("({} (f := fun a : {of} => a.{}) {})", is("map"), ident(short(self.a, *name)), p(x))
+            }
+            Kind::Count(r, Some(k)) => {
+                let known = format!("({} (by {same}) (fun {} => {}))", is("count"), local(&r.var), p(k));
+                self.walk_is(r, same, known)
+            }
+            Kind::Count(r, None) => self.walk_is(r, same, format!("({} (by {same}))", is("count_all"))),
             Kind::Sum(r, Some(k), x) => {
-                format!(
-                    "({} {fits} (by {same}) (fun {v} => {}) (fun {v} => {}))",
-                    is("sum"),
-                    p(k),
-                    p(x),
-                    v = local(&r.var)
-                )
+                let v = local(&r.var);
+                let known = format!("({} {fits} (by {same}) (fun {v} => {}) (fun {v} => {}))", is("sum"), p(k), p(x));
+                self.walk_is(r, same, known)
             }
             Kind::Sum(r, None, x) => {
-                format!("({} {fits} (by {same}) (fun {} => {}))", is("sum_all"), local(&r.var), p(x))
+                let known = format!("({} {fits} (by {same}) (fun {} => {}))", is("sum_all"), local(&r.var), p(x));
+                self.walk_is(r, same, known)
+            }
+            Kind::Record(_, given) => {
+                let binds: String =
+                    given.iter().filter(|(_, x)| x.fallible).map(|(_, x)| self.first(x, same)).collect();
+                format!("(by {binds}exact verkodo.rust.Is.pure (by {same}))")
+            }
+            Kind::List(parts) if plain(parts) => {
+                parts.iter().rev().fold("(verkodo.rust.Is.pure rfl)".into(), |rest, x| {
+                    format!("({} (f := fun a l => a :: l) {} {rest})", is("map2"), p(&x.value))
+                })
+            }
+            Kind::List(parts) => {
+                let one = |x: &Part| match (&x.over, &x.keep) {
+                    (None, None) => format!("({} (f := fun a => [a]) {})", is("map"), p(&x.value)),
+                    (None, Some(k)) => format!(
+                        "({} {} ({} (f := fun a => [a]) {}) (verkodo.rust.Is.pure rfl))",
+                        is("choose"),
+                        p(k),
+                        is("map"),
+                        p(&x.value)
+                    ),
+                    (Some(r), Some(k)) => {
+                        let (v, value) = (local(&r.var), p(&x.value));
+                        let known =
+                            format!("({} (by {same}) (fun {v} => {}) (fun {v} => {value}))", is("collect"), p(k));
+                        self.walk_is(r, same, known)
+                    }
+                    (Some(r), None) => {
+                        let value = p(&x.value);
+                        let known = format!("({} (by {same}) (fun {} => {value}))", is("collect_all"), local(&r.var));
+                        self.walk_is(r, same, known)
+                    }
+                };
+                let all = parts.iter().map(one);
+                all.reduce(|x, y| format!("({} (f := fun a b => a ++ b) {x} {y})", is("map2"))).unwrap_or_default()
             }
             _ => unreachable!("cannot fail"),
         }

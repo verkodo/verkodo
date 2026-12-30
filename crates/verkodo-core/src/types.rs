@@ -14,8 +14,10 @@ pub enum Ty {
     Quantity(usize),
     /// A record: the symbol of its `record`.
     Record(usize),
-    /// A list of records: the symbol of the `record`.
+    /// A list: the symbol of the record, enumeration or unit its elements are of.
     List(usize),
+    /// `[]`, a list of whatever is wanted.
+    Nil,
     /// A number literal: becomes `int` or `decimal` from its context.
     Num,
     /// After an error; agrees with everything so that one mistake is reported once.
@@ -50,6 +52,7 @@ impl Ty {
             Ty::Quantity(_) => "amount",
             Ty::Record(_) => "record",
             Ty::List(_) => "list",
+            Ty::Nil => "empty list",
             Ty::Num => "number",
             Ty::Unknown => "unknown",
         }
@@ -81,6 +84,7 @@ impl Ty {
         match (a, b) {
             (Unknown, x) | (x, Unknown) => Some(x),
             (x, y) if x == y => Some(x),
+            (Nil, x @ List(_)) | (x @ List(_), Nil) => Some(x),
             (Num, x @ (Int | Decimal)) | (x @ (Int | Decimal), Num) => Some(x),
             (Int, Decimal) | (Decimal, Int) => Some(Decimal),
             _ => None,

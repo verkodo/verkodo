@@ -704,7 +704,7 @@ pub const JS: &str = r#"
       case 'record':
         return `<fieldset class="field rec"><legend>${name}</legend>${(spec.f || []).map((f) => field(f, path + '.' + f.n)).join('')}</fieldset>`;
       case 'list':
-        return `<label class="field wide"><span>${name}${tag}</span><textarea rows="3" ${at} placeholder="${esc('[{' + (spec.f || []).map((f) => `"${f.n}": …`).join(', ') + '}]')}"></textarea></label>`;
+        return `<label class="field wide"><span>${name}${tag}</span><textarea rows="3" ${at} placeholder="${esc(spec.v ? JSON.stringify(spec.v.map((v) => v[0])) : spec.f?.length ? '[{' + spec.f.map((f) => `"${f.n}": …`).join(', ') + '}]' : '["1", "2"]')}"></textarea></label>`;
       default: {
         const unit = spec.k === 'money' ? '€' : spec.u || '';
         return `<label class="field"><span>${name}${tag}</span><span class="num"><input type="text" inputmode="decimal" placeholder="0" ${at}>${unit ? `<span class="unit">${esc(unit)}</span>` : ''}</span></label>`;

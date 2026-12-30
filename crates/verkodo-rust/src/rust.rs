@@ -7,7 +7,7 @@ use verkodo_core::types::Ty;
 use verkodo_core::{Analysis, Sources, SymKind};
 use verkodo_syntax::ast::BinOp;
 
-use crate::ir::{Arith, Ex, Kind, Program, Rows, fields, short, values};
+use crate::ir::{Arith, Ex, Kind, Program, Rows, fields, is_large, short, values};
 use crate::{Key, Width};
 use verkodo_core::eval::Rat;
 
@@ -131,21 +131,30 @@ impl<'a> Printer<'a> {
 
     /// The enumerations, units and records the norms use.
     fn types(&self) -> BTreeSet<usize> {
-        let mut found = BTreeSet::new();
+        self.used().0
+    }
+
+    /// The same, and those of them there are lists of.
+    fn used(&self) -> (BTreeSet<usize>, BTreeSet<usize>) {
+        let (mut found, mut listed) = (BTreeSet::new(), BTreeSet::new());
         let mut open: Vec<Ty> = Vec::new();
         for n in self.program.norms() {
             open.extend(self.inputs(n).into_iter().map(|i| self.ty_of(i)));
         }
         for r in &self.program.rules {
+            open.push(self.ty_of(r.sym));
             r.body.visit(&mut |e| open.push(e.ty));
         }
         while let Some(t) = open.pop() {
             let (Ty::Enum(s) | Ty::Quantity(s) | Ty::Record(s) | Ty::List(s)) = t else { continue };
-            if found.insert(s) && matches!(t, Ty::Record(_) | Ty::List(_)) {
+            if matches!(t, Ty::List(_)) {
+                listed.insert(s);
+            }
+            if found.insert(s) {
                 open.extend(fields(self.a, s).into_iter().map(|f| self.ty_of(f)));
             }
         }
-        found
+        (found, listed)
     }
 
     pub fn inputs(&self, norm: usize) -> Vec<usize> {
@@ -199,10 +208,27 @@ impl<'a> Printer<'a> {
         (self.file, self.in_norm) = (file, false);
         let a = self.a;
         let indexes = self.program.indexes();
+        let (types, listed) = self.used();
+        // Of an enumeration or a unit there is nothing to look up.
+        let row = |p: &Self, t: usize, name: &str| {
+            if !listed.contains(&t) {
+                return String::new();
+            }
+            format!(
+                "    impl {} for {name} {{\n        type Indexes = ();\n\n        fn enter(&self, _: usize, _: &mut ()) {{}}\n    }}\n\n",
+                p.rt("Row")
+            )
+        };
+        for r in self.program.rules.iter().filter(|r| norms.contains(&r.norm) && is_large(r.body.ty) && !r.constant) {
+            let owned = format!("{}_owned", a.symbols[r.sym].id);
+            if self.program.rules.iter().any(|o| a.symbols[o.sym].id == owned) {
+                return Err(format!("`{owned}` has a name that is needed for the value of `{}`", a.symbols[r.sym].id));
+            }
+        }
         let name = self.module_name(file);
         let mut out = format!("/// `{name}`\npub mod {} {{\n", module(&name));
         let mut names: HashMap<String, usize> = HashMap::new();
-        for t in self.types().into_iter().filter(|&t| a.symbols[t].loc.file() == file) {
+        for t in types.into_iter().filter(|&t| a.symbols[t].loc.file() == file) {
             let name = camel(short(a, t));
             for (taken, by) in [(name.clone(), t), (format!("{name}Indexes"), t)] {
                 if let Some(other) = names.insert(taken, by).filter(|&o| o != t) {
@@ -217,14 +243,14 @@ impl<'a> Printer<'a> {
             match a.symbols[t].kind {
                 SymKind::Unit => {
                     let of = self.keys.get(&t).map_or_else(|| self.rt("Int"), |k| k.name());
-                    out += &format!("{scalar}    pub struct {name}(pub {of});\n\n");
+                    out += &format!("{scalar}    pub struct {name}(pub {of});\n\n{}", row(self, t, &name));
                 }
                 SymKind::Enum => {
                     out += &format!("{}    pub enum {name} {{\n", scalar.replace(" PartialOrd, Ord,", ""));
                     for v in values(a, t) {
                         out += &format!("{}        {},\n", self.doc(v, "        "), camel(short(a, v)));
                     }
-                    out += "    }\n\n";
+                    out += &format!("    }}\n\n{}", row(self, t, &name));
                 }
                 _ => {
                     out += &format!("    #[derive(Clone, Debug, PartialEq, Eq)]\n    pub struct {name} {{\n");
@@ -298,7 +324,8 @@ impl<'a> Printer<'a> {
         let result = |p: &Self, t: Ty, fallible: bool| {
             if fallible { format!("Result<{}, {}>", p.ty(t), p.rt("Error")) } else { p.ty(t) }
         };
-        let kept: Vec<_> = rules.iter().filter(|r| self.kept.contains(&r.sym)).collect();
+        let kept: Vec<_> =
+            (rules.iter()).filter(|r| !r.constant && (self.kept.contains(&r.sym) || is_large(r.body.ty))).collect();
         let cell = |r: &str| format!("kept_{r}");
         out += &format!(
             "        }}\n\n        /// The rules for some inputs; one that several others need is computed once.\n        #[derive(Clone, Debug)]\n        pub struct Rules{life} {{\n            i: Inputs{life},\n"
@@ -328,7 +355,19 @@ impl<'a> Printer<'a> {
         for r in rules.iter().filter(|r| !r.constant) {
             let (name, ty) = (short(a, r.sym), result(self, r.body.ty, r.body.fallible));
             out += &self.doc(r.sym, "            ");
-            if self.kept.contains(&r.sym) {
+            if is_large(r.body.ty) {
+                let (c, of) = (cell(name), self.ty(r.body.ty));
+                let (by, found) = if r.body.fallible {
+                    (format!("Result<&{of}, {}>", self.rt("Error")), ".as_ref().map_err(|e| *e)")
+                } else {
+                    (format!("&{of}"), "")
+                };
+                let id = ident(name);
+                out += &format!(
+                    "            pub fn {id}(&self) -> {by} {{\n                self.{c}.get_or_init(|| self.{name}_owned()){found}\n            }}\n\n            /// `{id}`, computed anew and not kept.\n            pub fn {name}_owned(&self) -> {ty} {{\n{}\n            }}\n\n",
+                    self.result_body(&r.body, 16)
+                );
+            } else if self.kept.contains(&r.sym) {
                 let c = cell(name);
                 out += &format!(
                     "            pub fn {}(&self) -> {ty} {{\n                *self.{c}.get_or_init(|| {{\n{}\n                }})\n            }}\n\n",
@@ -368,7 +407,107 @@ impl<'a> Printer<'a> {
             );
         }
         let pad = " ".repeat(at);
-        if fallible { format!("{pad}Ok({})", self.at(e, 0, at)) } else { format!("{pad}{}", self.at(e, 0, at)) }
+        let value = self.value(e, at);
+        if fallible { format!("{pad}Ok({value})") } else { format!("{pad}{value}") }
+    }
+
+    /// An expression as a value of its own: records and lists that stand somewhere are copied.
+    fn value(&self, e: &Ex, at: usize) -> String {
+        if is_large(e.ty) { self.owned(e, at) } else { self.at(e, 0, at) }
+    }
+
+    /// Whether a record or list stands somewhere, so that a reference is enough.
+    fn stands(e: &Ex) -> bool {
+        match &e.kind {
+            Kind::Var(_) | Kind::Input(_) | Kind::Rule(_) => true,
+            Kind::Field(x, _) => Self::stands(x),
+            Kind::If(_, x, y) => Self::stands(x) && Self::stands(y),
+            Kind::Match(_, arms, rest) => arms.iter().map(|(_, x)| x).chain(rest.as_deref()).all(Self::stands),
+            _ => false,
+        }
+    }
+
+    fn owned(&self, e: &Ex, at: usize) -> String {
+        match &e.kind {
+            Kind::If(c, x, y) => {
+                format!("(if {} {{ {} }} else {{ {} }})", self.head(c, at), self.owned(x, at), self.owned(y, at))
+            }
+            Kind::Match(s, arms, rest) => self.rows_of_match(s, arms, rest.as_deref(), at, &|x, at| self.owned(x, at)),
+            Kind::Constant(s) => {
+                let question = if e.fallible { "?" } else { "" };
+                format!("{}(){question}", self.rule_path(*s, ident(short(self.a, *s))))
+            }
+            Kind::Apply(s, args) => {
+                let question = if self.program.rule(*s).is_some_and(|r| r.body.fallible) { "?" } else { "" };
+                format!("{}.rules().{}_owned(){question}", self.inputs_of(*s, args, at), short(self.a, *s))
+            }
+            Kind::Record(s, given) => {
+                let given: Vec<String> =
+                    given.iter().map(|(f, x)| format!("{}: {}", ident(short(self.a, *f)), self.value(x, at))).collect();
+                format!("{} {{ {} }}", self.ty(Ty::Record(*s)), given.join(", "))
+            }
+            Kind::List(parts) => {
+                let list = self.rt("List");
+                if parts.is_empty() {
+                    return format!("{list}::new()");
+                }
+                if parts.iter().all(|p| p.over.is_none() && p.keep.is_none()) {
+                    let all: Vec<String> = parts.iter().map(|p| self.value(&p.value, at)).collect();
+                    return format!("{list}::from(vec![{}])", all.join(", "));
+                }
+                // A name none of the elements has.
+                let mut all = "all".to_string();
+                while e.mentions(&all) || parts.iter().any(|p| p.over.as_ref().is_some_and(|r| r.var == all)) {
+                    all += "_";
+                }
+                let pad = " ".repeat(at + 4);
+                let mut out = format!("{list}::from({{\n{pad}let mut {all} = Vec::new();\n");
+                for p in parts {
+                    let deep = at + 4 + 4 * (usize::from(p.over.is_some()) + usize::from(p.keep.is_some()));
+                    let mut text = format!("{all}.push({});", self.value(&p.value, deep));
+                    if let Some(k) = &p.keep {
+                        text = format!("if {} {{ {text} }}", self.head(k, deep));
+                    }
+                    if let Some(r) = &p.over {
+                        let (iter, v) = self.rows(r, at + 4);
+                        // What it goes through may hold a structure, which `for` does not read.
+                        text = format!("for {v} in ({iter}) {{\n{pad}    {text}\n{pad}}}");
+                    }
+                    out += &format!("{pad}{text}\n");
+                }
+                format!("{out}{pad}{all}\n{}}})", " ".repeat(at))
+            }
+            _ => format!("{}.clone()", self.place(e, at)),
+        }
+    }
+
+    /// `Inputs { … }` of the norm of a rule.
+    fn inputs_of(&self, rule: usize, args: &[(usize, Ex)], at: usize) -> String {
+        let given: Vec<String> =
+            args.iter().map(|(i, x)| format!("{}: {}", ident(short(self.a, *i)), self.at(x, 0, at))).collect();
+        format!("{} {{ {} }}", self.rule_path(rule, "Inputs".into()), given.join(", "))
+    }
+
+    fn rows_of_match(
+        &self,
+        s: &Ex,
+        arms: &[(usize, Ex)],
+        rest: Option<&Ex>,
+        at: usize,
+        value: &dyn Fn(&Ex, usize) -> String,
+    ) -> String {
+        let mut rows: Vec<String> = arms
+            .iter()
+            .map(|(v, x)| {
+                let en = self.a.parent(*v).unwrap_or_default();
+                let v = format!("{}::{}", self.ty(Ty::Enum(en)), camel(short(self.a, *v)));
+                format!("{v} => {}", value(x, at + 4))
+            })
+            .collect();
+        rows.extend(rest.map(|x| format!("_ => {}", value(x, at + 4))));
+        let pad = " ".repeat(at + 4);
+        let rows: String = rows.iter().map(|r| format!("{pad}{r},\n")).collect();
+        format!("(match {} {{\n{rows}{}}})", self.head(s, at), " ".repeat(at))
     }
 
     /// An expression where one that binds at least as tightly as `min` is wanted, broken into lines if it is wide.
@@ -380,7 +519,7 @@ impl<'a> Printer<'a> {
     /// An expression after `if` or `match`, where a structure needs parentheses around it.
     fn head(&self, e: &Ex, at: usize) -> String {
         let text = self.at(e, 0, at);
-        if text.contains("Inputs {") { format!("({text})") } else { text }
+        if text.contains(" { ") { format!("({text})") } else { text }
     }
 
     /// The place of a record, list or field, without a `&` in front.
@@ -389,6 +528,7 @@ impl<'a> Printer<'a> {
             Kind::Var(v) => ident(v),
             Kind::Input(i) => format!("self.i.{}", ident(short(self.a, *i))),
             Kind::Field(x, f) => format!("{}.{}", self.place(x, at), ident(short(self.a, *f))),
+            _ if is_large(e.ty) && !Self::stands(e) => format!("({})", self.owned(e, at)),
             _ => self.at(e, ATOM, at),
         }
     }
@@ -506,12 +646,14 @@ impl<'a> Printer<'a> {
 
     fn ex(&self, e: &Ex, at: usize) -> (String, u8) {
         let question = |fallible: bool| if fallible { "?" } else { "" };
+        if is_large(e.ty) && !Self::stands(e) {
+            return (format!("&{}", self.owned(e, at)), PREFIX);
+        }
         match &e.kind {
+            Kind::Var(v) if !is_large(e.ty) => (format!("*{}", ident(v)), PREFIX),
             Kind::Var(v) => (ident(v), ATOM),
             Kind::Input(_) => (self.place(e, at), ATOM),
-            Kind::Field(..) if matches!(e.ty, Ty::Record(_) | Ty::List(_)) => {
-                (format!("&{}", self.place(e, at)), PREFIX)
-            }
+            Kind::Field(..) if is_large(e.ty) => (format!("&{}", self.place(e, at)), PREFIX),
             Kind::Field(..) => (self.place(e, at), ATOM),
             Kind::Number(n) => (self.wrap(e.ty, n.to_string()), if *n < 0 { PREFIX } else { ATOM }),
             Kind::Fraction(..) => (self.wrap(e.ty, self.raw(e, at)), ATOM),
@@ -554,33 +696,13 @@ impl<'a> Printer<'a> {
                 (format!("{}(){}", self.rule_path(*s, ident(short(self.a, *s))), question(e.fallible)), ATOM)
             }
             Kind::Apply(s, args) => {
-                let given: Vec<String> =
-                    args.iter().map(|(i, x)| format!("{}: {}", ident(short(self.a, *i)), self.at(x, 0, at))).collect();
                 let fails = self.program.rule(*s).is_some_and(|r| r.body.fallible);
-                (
-                    format!(
-                        "{} {{ {} }}.rules().{}(){}",
-                        self.rule_path(*s, "Inputs".into()),
-                        given.join(", "),
-                        ident(short(self.a, *s)),
-                        question(fails)
-                    ),
-                    ATOM,
-                )
+                let (inputs, name) = (self.inputs_of(*s, args, at), ident(short(self.a, *s)));
+                (format!("{inputs}.rules().{name}(){}", question(fails)), ATOM)
             }
+            Kind::Record(..) | Kind::List(_) => unreachable!("written by `owned`"),
             Kind::Match(s, arms, rest) => {
-                let mut rows: Vec<String> = arms
-                    .iter()
-                    .map(|(v, x)| {
-                        let en = self.a.parent(*v).unwrap_or_default();
-                        let v = format!("{}::{}", self.ty(Ty::Enum(en)), camel(short(self.a, *v)));
-                        format!("{v} => {}", self.at(x, 0, at + 4))
-                    })
-                    .collect();
-                rows.extend(rest.as_ref().map(|x| format!("_ => {}", self.at(x, 0, at + 4))));
-                let pad = " ".repeat(at + 4);
-                let rows: String = rows.iter().map(|r| format!("{pad}{r},\n")).collect();
-                (format!("(match {} {{\n{rows}{}}})", self.head(s, at), " ".repeat(at)), ATOM)
+                (self.rows_of_match(s, arms, rest.as_deref(), at, &|x, at| self.at(x, 0, at)), ATOM)
             }
             Kind::Any(r, x) => self.quantifier("any", r, x, at),
             Kind::All(r, x) => self.quantifier("all", r, x, at),

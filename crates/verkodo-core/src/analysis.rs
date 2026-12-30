@@ -478,9 +478,11 @@ impl Analysis {
     /// A type as written: built in, or an enumeration, unit or record of some module; `list` only of records.
     fn resolve_type(&mut self, file: usize, module: &str, ty: &TypeRef, owner: usize) -> Ty {
         let name = ty.name.joined();
-        if !ty.list
-            && let Some(t) = Ty::parse(&name)
-        {
+        if let Some(t) = Ty::parse(&name) {
+            if ty.list {
+                let msg = format!("a list holds records, values of an enumeration or amounts of a unit, not `{name}`");
+                return self.mismatch(file, ty.span, msg);
+            }
             return t;
         }
         let Some(s) = self.lookup(&name, &[module]) else {
@@ -491,23 +493,24 @@ impl Analysis {
         };
         self.refs.insert((file, ty.name.span), Target::Symbol(s));
         self.deps[owner].insert(s);
-        let t = match self.symbols[s].kind {
-            SymKind::Enum => Ty::Enum(s),
-            SymKind::Unit => Ty::Quantity(s),
-            SymKind::Record if ty.list => return Ty::List(s),
-            SymKind::Record => Ty::Record(s),
+        match self.symbols[s].kind {
+            SymKind::Enum | SymKind::Unit | SymKind::Record if ty.list => Ty::List(s),
+            SymKind::Enum | SymKind::Unit | SymKind::Record => self.element(s),
             other => {
                 let msg = format!("`{name}` is a {}, not a type", other.keyword());
                 self.diags.push(Diagnostic::error(file, ty.name.span, msg));
-                return Ty::Unknown;
+                Ty::Unknown
             }
-        };
-        if ty.list {
-            let msg = format!("a list holds records, and `{name}` is an {}", t.name());
-            self.diags.push(Diagnostic::error(file, ty.span, msg));
-            return Ty::Unknown;
         }
-        t
+    }
+
+    /// The type of the elements of a `Ty::List`.
+    pub fn element(&self, of: usize) -> Ty {
+        match self.symbols[of].kind {
+            SymKind::Enum => Ty::Enum(of),
+            SymKind::Unit => Ty::Quantity(of),
+            _ => Ty::Record(of),
+        }
     }
 
     /// The name of a type as written in the source: `money`, `residence`, `list supply`.
@@ -1141,6 +1144,7 @@ impl Analysis {
             }
             ExprKind::Aggregate(agg) => self.aggregate(file, agg, scopes, owner),
             ExprKind::Apply(p, args) => self.apply(file, e, p, args, scopes, owner),
+            ExprKind::List(elements) => self.list(file, elements, scopes, owner),
             ExprKind::Table(t) => self.table(file, t, scopes, owner),
             ExprKind::Unary(UnOp::Not, x) => {
                 let t = self.expr(file, x, scopes, owner);
@@ -1337,7 +1341,7 @@ impl Analysis {
         self.refs.insert((file, agg.func.span), Target::Builtin(func.to_string()));
         let lt = self.expr(file, &agg.list, scopes, owner);
         let elem = match lt {
-            Ty::List(r) => Ty::Record(r),
+            Ty::List(of) => self.element(of),
             Ty::Unknown => Ty::Unknown,
             other => {
                 let msg = format!("`{func}` goes over a list, not {}", self.ty_name(other));
@@ -1373,17 +1377,69 @@ impl Analysis {
         }
     }
 
-    /// A rule or constant of a norm for inputs given by name – every input of that norm, once.
+    /// `[a, b where …, x for x in list where …]`: its values are of one type, that of a list's elements.
+    fn list(&mut self, file: usize, elements: &[Element], scopes: &[&str], owner: usize) -> Ty {
+        let mut result = Ty::Nil;
+        for el in elements {
+            if let Some((var, list)) = &el.over {
+                let of = match self.expr(file, list, scopes, owner) {
+                    Ty::List(of) => self.element(of),
+                    Ty::Unknown => Ty::Unknown,
+                    other => {
+                        let msg = format!("`for` goes over a list, not {}", self.ty_name(other));
+                        self.mismatch(file, list.span, msg)
+                    }
+                };
+                self.locals.push((var.text.clone(), of));
+            }
+            if let Some(f) = &el.filter {
+                let t = self.expr(file, f, scopes, owner);
+                self.expect(file, f.span, t, Ty::Bool);
+            }
+            let t = match self.expr(file, &el.value, scopes, owner) {
+                Ty::Enum(s) | Ty::Quantity(s) | Ty::Record(s) => Ty::List(s),
+                Ty::Unknown => Ty::Unknown,
+                other => {
+                    let msg = format!(
+                        "a list holds records, values of an enumeration or amounts of a unit, not {}",
+                        self.ty_name(other)
+                    );
+                    self.mismatch(file, el.value.span, msg)
+                }
+            };
+            if el.over.is_some() {
+                self.locals.pop();
+            }
+            result = Ty::unify(result, t).unwrap_or_else(|| {
+                let msg =
+                    format!("the elements are of different types: {} and {}", self.ty_name(result), self.ty_name(t));
+                self.mismatch(file, el.value.span, msg)
+            });
+        }
+        result
+    }
+
+    /// A rule or constant of a norm for inputs given by name – every input of that norm, once; or a record with its
+    /// fields.
     fn apply(&mut self, file: usize, e: &Expr, p: &Path, args: &[(Name, Expr)], scopes: &[&str], owner: usize) -> Ty {
         let arg_tys: Vec<Ty> = args.iter().map(|(_, x)| self.expr(file, x, scopes, owner)).collect();
         let Some(s) = self.lookup(&p.joined(), scopes) else {
             return self.mismatch(file, p.span, format!("cannot find `{}`", p.joined()));
         };
         let kind = self.symbols[s].kind;
-        let Some(norm) = self.parent(s).filter(|_| matches!(kind, SymKind::Rule | SymKind::Constant)) else {
-            let msg =
-                format!("`{}` is a {}: only a rule or constant of a norm takes inputs", p.joined(), kind.keyword());
-            return self.mismatch(file, p.span, msg);
+        // What takes the names, what they are called, and the type of the whole.
+        let rule = self.parent(s).filter(|_| matches!(kind, SymKind::Rule | SymKind::Constant));
+        let (norm, what, result) = match rule {
+            Some(norm) => (norm, "input", self.member_types.get(&s).copied().unwrap_or(Ty::Unknown)),
+            None if kind == SymKind::Record => (s, "field", Ty::Record(s)),
+            None => {
+                let msg = format!(
+                    "`{}` is a {}: only a rule or constant of a norm takes inputs, and a record fields",
+                    p.joined(),
+                    kind.keyword()
+                );
+                return self.mismatch(file, p.span, msg);
+            }
         };
         if s == owner {
             return self.mismatch(file, p.span, format!("`{}` cannot use itself", p.joined()));
@@ -1393,18 +1449,19 @@ impl Analysis {
         let nid = self.symbols[norm].id.clone();
         let inputs: Vec<usize> = (0..self.symbols.len())
             .filter(|&m| {
-                self.parent(m) == Some(norm) && matches!(self.symbols[m].kind, SymKind::Input | SymKind::Judgement)
+                self.parent(m) == Some(norm)
+                    && matches!(self.symbols[m].kind, SymKind::Input | SymKind::Judgement | SymKind::Field)
             })
             .collect();
         let mut given = HashSet::new();
         for ((name, x), t) in args.iter().zip(arg_tys) {
             let Some(&i) = self.by_id.get(&format!("{nid}.{}", name.text)).filter(|i| inputs.contains(i)) else {
-                let msg = format!("norm `{nid}` has no input `{}`", name.text);
+                let msg = format!("{} `{nid}` has no {what} `{}`", self.symbols[norm].kind.keyword(), name.text);
                 self.mismatch(file, name.span, msg);
                 continue;
             };
             if !given.insert(i) {
-                self.mismatch(file, name.span, format!("input `{}` is given twice", name.text));
+                self.mismatch(file, name.span, format!("{what} `{}` is given twice", name.text));
                 continue;
             }
             self.refs.insert((file, name.span), Target::Symbol(i));
@@ -1417,10 +1474,10 @@ impl Analysis {
             .map(|&i| self.symbols[i].id.rsplit('.').next().unwrap_or_default().to_string())
             .collect();
         if !missing.is_empty() {
-            let msg = format!("`{}` needs every input of `{nid}`; missing: {}", p.joined(), missing.join(", "));
+            let msg = format!("`{}` needs every {what} of `{nid}`; missing: {}", p.joined(), missing.join(", "));
             self.mismatch(file, e.span, msg);
         }
-        self.member_types.get(&s).copied().unwrap_or(Ty::Unknown)
+        result
     }
 
     /// A table: rows by the values of an enumeration, or by ranges `up to` ascending bounds with `otherwise` above.
@@ -1530,7 +1587,7 @@ impl Analysis {
             }
             Eq | Ne => {
                 match Ty::unify(l, r) {
-                    Some(Ty::Record(_) | Ty::List(_)) => {
+                    Some(Ty::Record(_) | Ty::List(_) | Ty::Nil) => {
                         self.mismatch(file, span, "records and lists are compared field by field".into());
                     }
                     Some(_) => {}
@@ -2108,6 +2165,36 @@ document d { url "ftp://x" section "https://x/" retrieved "6.11.2026" }"#;
         assert_eq!(e.len(), 2, "{e:?}");
         assert!(e[0].contains("expected bool, found number"));
         assert!(e[1].contains("write amounts with their unit"));
+    }
+
+    #[test]
+    fn checks_lists_and_records_as_values() {
+        let src = "module m\nenum c { value a value b }\nunit km\nrecord r { field n : int field k : c }\nnorm n {\n \
+                   input xs : list r\n input ways : list km\n RULE\n}";
+        let errors = |rule: &str| messages(&run(&src.replace("RULE", rule)).1, Severity::Error);
+        for good in [
+            "rule x : list c = [c.a, c.b where count(y in xs) > 1, y.k for y in xs where y.n > 1]",
+            "rule x : list c { default [] unless any(w > 2 km for w in ways) then [c.a] }",
+            "rule x : list r = [r(k = c.a, n = 2), y for y in xs]",
+            "rule x : int = count(y in [z for z in xs where z.n > 1])",
+        ] {
+            assert_eq!(errors(good), [""; 0], "{good}");
+        }
+        for (bad, why) in [
+            ("input m : list money", "not `money`"),
+            ("rule x : list c = [c.a, 3 km]", "different types: list c and list km"),
+            ("rule x : list c = [1]", "not number"),
+            ("rule x : r = r(n = 1)", "needs every field of `m.r`; missing: k"),
+            ("rule x : r = r(n = 1, k = c.a, z = 2)", "record `m.r` has no field `z`"),
+            ("rule x : r = r(n = 1, n = 1, k = c.a)", "field `n` is given twice"),
+            ("rule x : bool = xs == []", "compared field by field"),
+            ("rule x : int = count(y in [])", "goes over a list, not empty list"),
+            ("rule x : list c = [y.k for y in xs where y.n]", "expected bool, found int"),
+            ("rule x : list r = [y for y in ways]", "expected list r, found list km"),
+        ] {
+            let found = errors(bad);
+            assert!(found.len() == 1 && found[0].contains(why), "{bad}: {found:?}");
+        }
     }
 
     #[test]

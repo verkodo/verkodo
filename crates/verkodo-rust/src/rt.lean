@@ -46,6 +46,12 @@ def sumFrom {α β : Type} [Add β] (fit : β → Option β) (p : α → Option 
   | x :: xs, n => (p x).bind fun a =>
       bif a then ((f x).bind fun b => fit (n + b)).bind (sumFrom fit p f xs) else sumFrom fit p f xs n
 
+/-- The values of the elements for which `p` holds. -/
+def collect {α β : Type} (p : α → Option Bool) (f : α → Option β) : List α → Option (List β)
+  | [] => some []
+  | x :: xs => (p x).bind fun a =>
+      bif a then (f x).bind fun b => (collect p f xs).bind fun l => some (b :: l) else collect p f xs
+
 /-- The first element for each value of `key`, in order. -/
 def distinct {α κ : Type} [DecidableEq κ] (key : α → κ) : List α → List α
   | [] => []
@@ -197,6 +203,10 @@ theorem Is.count {α : Type} {p : α → Option Bool} {q : α → Bool} {l m : L
     (h : ∀ x, Is (p x) (q x)) : Is (countFrom p l 0) ((m.filter q).length : ℤ) := by
   subst hl; simpa using countFrom_is h l 0
 
+theorem Is.count_all {α : Type} {l m : List α} (hl : l = m) :
+    Is (countFrom (fun _ => some true) l 0) (m.length : ℤ) := by
+  simpa using Is.count (q := fun _ => true) hl (fun _ => Is.pure rfl)
+
 theorem sumFrom_is {α β : Type} [AddCommMonoid β] {fit : β → Option β} (hfit : ∀ c, Is (fit c) c)
     {p : α → Option Bool} {q : α → Bool} {f : α → Option β} {g : α → β} (h : ∀ x, Is (p x) (q x))
     (hf : ∀ x, Is (f x) (g x)) (l : List α) (n : β) :
@@ -220,5 +230,22 @@ theorem Is.sum_all {α β : Type} [AddCommMonoid β] {fit : β → Option β} (h
     {g : α → β} {l m : List α} (hl : l = m) (hf : ∀ x, Is (f x) (g x)) :
     Is (sumFrom fit (fun _ => some true) f l 0) (m.map g).sum := by
   simpa using Is.sum (q := fun _ => true) hfit hl (fun _ => Is.pure rfl) hf
+
+theorem Is.collect {α β : Type} {p : α → Option Bool} {q : α → Bool} {f : α → Option β} {g : α → β} {l m : List α}
+    (hl : l = m) (h : ∀ x, Is (p x) (q x)) (hf : ∀ x, Is (f x) (g x)) :
+    Is (rust.collect p f l) ((m.filter q).map g) := by
+  subst hl
+  induction l with
+  | nil => exact Is.pure rfl
+  | cons x xs ih =>
+    refine (h x).bind ?_
+    cases hq : q x
+    · simpa [hq] using ih
+    · have := (hf x).bind (f := fun b => (rust.collect p f xs).bind fun l => some (b :: l)) (ih.bind (Is.pure rfl))
+      simpa [hq] using this
+
+theorem Is.collect_all {α β : Type} {f : α → Option β} {g : α → β} {l m : List α} (hl : l = m)
+    (hf : ∀ x, Is (f x) (g x)) : Is (rust.collect (fun _ => some true) f l) (m.map g) := by
+  simpa using Is.collect (q := fun _ => true) hl (fun _ => Is.pure rfl) hf
 
 end verkodo.rust
