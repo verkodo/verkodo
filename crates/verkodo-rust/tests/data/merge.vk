@@ -6,11 +6,13 @@ module forge.merge original en
 unit person { label en "person" }
 unit key { label en "key" }
 unit commit { label en "commit" }
+unit check { label en "check" }
 
 enum verdict {
   label en "verdict"
   value approve { label en "approval" }
   value changes { label en "changes needed" }
+  value comment { label en "neither" }
 }
 
 record member {
@@ -57,8 +59,37 @@ record theft {
   field stolen : key { label en "key" }
 }
 
+record joining {
+  label en "person who joined"
+  field at : int { label en "place in the log" }
+  field who : person { label en "person" }
+}
+
+record leaving {
+  label en "person who left"
+  field at : int { label en "place in the log" }
+  field who : person { label en "person" }
+}
+
+record check_result {
+  label en "result of a check"
+  field at : int { label en "place in the log" }
+  field of : commit { label en "commit checked" }
+  field name : check { label en "check" }
+  field one_branch : bool { label en "counts for one branch only" }
+  field into : int { label en "that branch" }
+  field passed : bool { label en "passed" }
+}
+
+record people {
+  label en "people of the work"
+  field joined : list joining { label en "people who joined" }
+  field left : list leaving { label en "people who left" }
+}
+
 record log {
   label en "log"
+  field work : person { label en "the work itself, which signs for the server" }
   field moves : list move { label en "new heads" }
   field reviews : list review { label en "reviews" }
   field withdrawals : list withdrawal { label en "withdrawals" }
@@ -72,12 +103,36 @@ record attempt {
   field head : commit { label en "head to be merged" }
 }
 
+record needed_check {
+  label en "check that is needed"
+  field name : check { label en "check" }
+}
+
+record protection {
+  label en "protection of a branch"
+  field branch : int { label en "protected branch" }
+  field push_open : bool { label en "people may push" }
+  field push_group : list member { label en "group that pushes" }
+  field push_threshold : int { label en "people of it who agree" }
+  field merge_open : bool { label en "proposals may be merged" }
+  field review_group : list member { label en "group that approves" }
+  field review_threshold : int { label en "approvals needed" }
+  field author_counts : bool { label en "the author's approval counts" }
+  field checks : list needed_check { label en "checks that are needed" }
+}
+
 enum refusal {
   label en "why a merge is refused"
   value other_branch { label en "the proposal goes into another branch" }
   value outdated_head { label en "the head is not the current one" }
   value too_few_approvals { label en "too few approvals that count" }
   value objection { label en "a person of the group asks for changes" }
+  value no_person { label en "whoever does it is no person of the work, or left" }
+  value checks_lacking { label en "a check failed or has no result" }
+  value no_push { label en "nobody may push" }
+  value not_in_push_group { label en "whoever does it is not in the group that pushes" }
+  value too_few_agree { label en "too few people agree to the push" }
+  value no_merge { label en "proposals may not be merged" }
 }
 
 enum cause {
@@ -97,6 +152,34 @@ record uncounted {
   field why : cause { label en "reason" }
 }
 
+enum check_state {
+  label en "what is wrong with a check"
+  value failed { label en "it failed" }
+  value no_result { label en "it has no result" }
+}
+
+record lacking {
+  label en "check that does not hold"
+  field name : check { label en "check" }
+  field why : check_state { label en "reason" }
+}
+
+norm undone {
+  label en "a review no longer stands"
+  input r : review { label en "review" }
+  input now : int { label en "place in the log now" }
+  input l : log { label en "log" }
+
+  rule withdrawn : bool {
+    label en "was withdrawn by the same person"
+    default any(w.review == r.at and w.who == r.who and r.at < w.at for w in l.withdrawals where w.at < now)
+  }
+  rule key_stolen : bool {
+    label en "is signed with a stolen key"
+    default any(t.stolen == r.signed_with for t in l.thefts where t.at < now)
+  }
+}
+
 norm standing {
   label en "a review counts"
   input r : review { label en "review" }
@@ -109,11 +192,11 @@ norm standing {
   }
   rule withdrawn : bool {
     label en "was withdrawn by the same person"
-    default any(w.review == r.at and w.who == r.who and r.at < w.at for w in l.withdrawals where w.at < m.now)
+    default undone.withdrawn(r = r, now = m.now, l = l)
   }
   rule key_stolen : bool {
     label en "is signed with a stolen key"
-    default any(t.stolen == r.signed_with for t in l.thefts where t.at < m.now)
+    default undone.key_stolen(r = r, now = m.now, l = l)
   }
   rule counts : bool {
     label en "counts"
@@ -142,18 +225,19 @@ norm current_head {
   input m : attempt { label en "merge" }
   input l : log { label en "log" }
 
+  rule moves : list move {
+    label en "new heads set by the author or the work"
+    default [x for x in l.moves where x.of == m.proposal.at and (x.who == m.proposal.author or x.who == l.work)
+      and m.proposal.at < x.at and x.at < m.now]
+  }
   rule moved : bool {
-    label en "the author moved the head later"
-    default any(x.of == m.proposal.at and x.who == m.proposal.author and m.proposal.at < x.at
-      for x in l.moves where x.at < m.now)
+    label en "the head was moved"
+    default count(x in moves) > 0
   }
   rule holds : bool {
     label en "the head is the last one set"
     default m.proposal.at < m.now and m.head == m.proposal.head
-    unless moved then any(x.head == m.head for x in l.moves
-      where x.of == m.proposal.at and x.who == m.proposal.author and m.proposal.at < x.at and x.at < m.now
-        and all(y.at <= x.at for y in l.moves
-          where y.of == m.proposal.at and y.who == m.proposal.author and y.at < m.now))
+    unless moved then any(x.head == m.head and all(y.at <= x.at for y in moves) for x in moves)
   }
 }
 
@@ -214,6 +298,147 @@ norm merge {
       uncounted(review = r.at, who = r.who, why = cause.key_stolen) for r in given where standing.key_stolen(r = r, m = m, l = l),
       uncounted(review = r.at, who = r.who, why = cause.replaced) for r in given
         where standing.counts(r = r, m = m, l = l) and not last_word.holds(r = r, m = m, l = l)
+    ]
+  }
+}
+
+norm belongs {
+  label en "a person belongs to the work"
+  input who : person { label en "person" }
+  input now : int { label en "place in the log now" }
+  input all : people { label en "people of the work" }
+
+  rule holds : bool {
+    label en "joined and did not leave"
+    default any(j.who == who for j in all.joined where j.at < now)
+    unless any(x.who == who for x in all.left where x.at < now) then false
+  }
+}
+
+norm checks {
+  label en "the checks hold"
+  input p : protection { label en "protection of a branch" }
+  input brought : commit { label en "commit brought in" }
+  input now : int { label en "place in the log now" }
+  input results : list check_result { label en "results of checks" }
+
+  rule counting : list check_result {
+    label en "results for this commit and this branch"
+    default [r for r in results where r.of == brought and r.at < now and (not r.one_branch or r.into == p.branch)]
+  }
+  rule last : list check_result {
+    label en "the last of each check, of the commit alone and for this branch"
+    default [r for r in counting where all(x.at <= r.at for x in counting where x.name == r.name and x.one_branch == r.one_branch)]
+  }
+  // One of the commit alone and one for this branch: neither hides that the other failed.
+  rule lacking_checks : list lacking {
+    label en "checks that do not hold"
+    default [
+      lacking(name = c.name, why = check_state.failed) for c in p.checks where any(r.name == c.name and not r.passed for r in last),
+      lacking(name = c.name, why = check_state.no_result) for c in p.checks where not any(r.name == c.name for r in last)
+    ]
+  }
+}
+
+norm quorum {
+  label en "enough people agree to a commit"
+  input p : protection { label en "protection of a branch" }
+  input who : person { label en "person who does it" }
+  input onto : commit { label en "commit the branch is moved to" }
+  input now : int { label en "place in the log now" }
+  input l : log { label en "log" }
+
+  rule in_group : bool {
+    label en "whoever does it is in the group"
+    default any(g.who == who for g in p.push_group)
+  }
+  rule approving : list review {
+    label en "reviews of others of the group that approve exactly this commit and stand"
+    default [r for r in l.reviews where r.head == onto and r.result == verdict.approve and r.at < now and r.who != who
+      and any(g.who == r.who for g in p.push_group)
+      and not undone.withdrawn(r = r, now = now, l = l) and not undone.key_stolen(r = r, now = now, l = l)]
+  }
+  rule agreeing : list person {
+    label en "people who agree, whoever does it first"
+    default [who, r.who for r in approving where all(r.at <= x.at for x in approving where x.who == r.who)]
+  }
+  rule agreed : int {
+    label en "how many people agree"
+    default count(x in agreeing)
+  }
+  rule enough : bool {
+    label en "enough people of the group agree"
+    default p.push_open and in_group and agreed >= p.push_threshold
+  }
+}
+
+norm push {
+  label en "push to the protected branch"
+  input p : protection { label en "protection of a branch" }
+  input who : person { label en "person who does it" }
+  input onto : commit { label en "commit the branch is moved to" }
+  input now : int { label en "place in the log now" }
+  input l : log { label en "log" }
+  input all : people { label en "people of the work" }
+  input results : list check_result { label en "results of checks" }
+
+  rule lacking_checks : list lacking {
+    label en "checks that do not hold"
+    default checks.lacking_checks(p = p, brought = onto, now = now, results = results)
+  }
+  permission allowed {
+    label en "may be pushed"
+    when belongs.holds(who = who, now = now, all = all) and count(x in lacking_checks) == 0 and quorum.enough(p = p, who = who, onto = onto, now = now, l = l)
+  }
+  rule reasons : list refusal {
+    label en "why it is refused"
+    default [
+      refusal.no_person where not belongs.holds(who = who, now = now, all = all),
+      refusal.checks_lacking where count(x in lacking_checks) > 0,
+      refusal.no_push where not p.push_open,
+      refusal.not_in_push_group where p.push_open and not quorum.in_group(p = p, who = who, onto = onto, now = now, l = l),
+      refusal.too_few_agree where p.push_open and quorum.in_group(p = p, who = who, onto = onto, now = now, l = l)
+        and quorum.agreed(p = p, who = who, onto = onto, now = now, l = l) < p.push_threshold
+    ]
+  }
+}
+
+norm bring {
+  label en "merge of a proposal under all rules"
+  input p : protection { label en "protection of a branch" }
+  input who : person { label en "person who does it" }
+  input onto : commit { label en "commit the branch is moved to" }
+  input m : attempt { label en "merge" }
+  input l : log { label en "log" }
+  input all : people { label en "people of the work" }
+  input results : list check_result { label en "results of checks" }
+
+  rule reviewed : bool {
+    label en "the reviews suffice"
+    default p.merge_open and merge.allowed(branch = p.branch, group = p.review_group, threshold = p.review_threshold,
+      author_counts = p.author_counts, m = m, l = l)
+  }
+  // Whoever may push may merge, too, without the reviews.
+  rule pushed : bool {
+    label en "enough people of the group agree"
+    default quorum.enough(p = p, who = who, onto = onto, now = m.now, l = l)
+  }
+  rule lacking_checks : list lacking {
+    label en "checks that do not hold"
+    default checks.lacking_checks(p = p, brought = m.head, now = m.now, results = results)
+  }
+  permission allowed {
+    label en "may be merged under all rules"
+    when belongs.holds(who = who, now = m.now, all = all) and count(x in lacking_checks) == 0 and (reviewed or pushed)
+  }
+  rule reasons : list refusal {
+    label en "why it is refused"
+    default [
+      refusal.no_person where not belongs.holds(who = who, now = m.now, all = all),
+      refusal.checks_lacking where count(x in lacking_checks) > 0,
+      refusal.no_merge where not p.merge_open and not pushed,
+      x for x in merge.reasons(branch = p.branch, group = p.review_group, threshold = p.review_threshold,
+        author_counts = p.author_counts, m = m, l = l) where p.merge_open and not pushed
     ]
   }
 }
@@ -324,5 +549,116 @@ theorem no_approval_is_lost {
       · cases ha : i.author_counts
         · right; simpa [ha] using h2
         · left; rfl
+  ```
+}
+
+theorem push_reasons_say_whether {
+  label en "a push is refused exactly if there is a reason"
+  params lean "(i : push.Inputs)"
+  statement lean "push.allowed i = true ↔ push.reasons i = []"
+  proof lean ```
+    by
+      unfold push.allowed push.reasons quorum.enough
+      cases belongs.holds { who := i.who, now := i.now, all := i.all } <;>
+        cases i.p.push_open <;>
+        cases quorum.in_group { p := i.p, who := i.who, onto := i.onto, now := i.now, l := i.l } <;>
+        by_cases ha : quorum.agreed { p := i.p, who := i.who, onto := i.onto, now := i.now, l := i.l } < i.p.push_threshold <;>
+        cases push.lacking_checks i <;> simp [ha, not_le.mpr, le_of_not_gt] <;> omega
+  ```
+}
+
+theorem bring_reasons_say_whether {
+  label en "a merge is refused exactly if there is a reason"
+  params lean "(i : bring.Inputs)"
+  statement lean "bring.allowed i = true ↔ bring.reasons i = []"
+  proof lean ```
+    by
+      have h := reasons_say_whether
+        ⟨i.p.branch, i.p.review_group, i.p.review_threshold, i.p.author_counts, i.m, i.l⟩
+      unfold bring.allowed bring.reasons bring.reviewed
+      cases belongs.holds { who := i.who, now := i.m.now, all := i.all } <;>
+        cases i.p.merge_open <;> cases bring.pushed i <;> cases bring.lacking_checks i <;> simp_all <;> omega
+  ```
+}
+
+theorem person_and_checks_needed {
+  label en "nothing moves the branch without a person of the work and checks that hold"
+  statement lean ```
+    (∀ i : push.Inputs, push.allowed i = true →
+      belongs.holds { who := i.who, now := i.now, all := i.all } = true ∧ push.lacking_checks i = []) ∧
+    (∀ i : bring.Inputs, bring.allowed i = true →
+      belongs.holds { who := i.who, now := i.m.now, all := i.all } = true ∧ bring.lacking_checks i = [])
+  ```
+  proof lean ```
+    by
+      constructor <;> intro i h
+      · unfold push.allowed at h
+        cases hl : push.lacking_checks i <;> simp_all <;> omega
+      · unfold bring.allowed at h
+        cases hl : bring.lacking_checks i <;> simp_all <;> omega
+  ```
+}
+
+theorem reviews_or_right_to_push {
+  label en "a merge needs the reviews or the right to push"
+  params lean "(i : bring.Inputs)"
+  statement lean ```
+    bring.allowed i = true →
+      (i.p.merge_open = true ∧ merge.allowed
+        ⟨i.p.branch, i.p.review_group, i.p.review_threshold, i.p.author_counts, i.m, i.l⟩ = true) ∨
+      (i.p.push_open = true ∧ ∃ g ∈ i.p.push_group, g.who = i.who)
+  ```
+  proof lean ```
+    by
+      intro h
+      simp only [bring.allowed, bring.reviewed, bring.pushed, quorum.enough, quorum.in_group, Bool.and_eq_true,
+        Bool.or_eq_true, List.any_eq_true, beq_iff_eq] at h
+      tauto
+  ```
+}
+
+theorem who_left_moves_nothing {
+  label en "who left moves nothing"
+  params lean "(x : leaving)"
+  statement lean ```
+    (∀ i : push.Inputs, x ∈ i.all.left → x.who = i.who → x.at < i.now → push.allowed i = false) ∧
+    (∀ i : bring.Inputs, x ∈ i.all.left → x.who = i.who → x.at < i.m.now → bring.allowed i = false)
+  ```
+  proof lean ```
+    by
+      have gone : ∀ b : belongs.Inputs, x ∈ b.all.left → x.who = b.who → x.at < b.now → belongs.holds b = false := by
+        intro b hx hw ha
+        have h : ((b.all.left.filter (fun x => decide (x.at < b.now))).any (fun x => x.who == b.who)) = true :=
+          List.any_eq_true.mpr ⟨x, List.mem_filter.mpr ⟨hx, by simpa using ha⟩, by simpa using hw⟩
+        simp only [belongs.holds, h, Bool.cond_true]
+      constructor <;> intro i hx hw ha
+      · simp [push.allowed, gone { who := i.who, now := i.now, all := i.all } hx hw ha]
+      · simp [bring.allowed, gone { who := i.who, now := i.m.now, all := i.all } hx hw ha]
+  ```
+}
+
+theorem failed_check_blocks {
+  label en "a check whose last result is a failure blocks"
+  params lean "(c : needed_check) (r : check_result)"
+  statement lean ```
+    (∀ i : push.Inputs, c ∈ i.p.checks → r ∈ checks.last ⟨i.p, i.onto, i.now, i.results⟩ → r.name = c.name →
+      r.passed = false → push.allowed i = false) ∧
+    (∀ i : bring.Inputs, c ∈ i.p.checks → r ∈ checks.last ⟨i.p, i.m.head, i.m.now, i.results⟩ → r.name = c.name →
+      r.passed = false → bring.allowed i = false)
+  ```
+  proof lean ```
+    by
+      have some : ∀ k : checks.Inputs, c ∈ k.p.checks → r ∈ checks.last k → r.name = c.name → r.passed = false →
+          checks.lacking_checks k ≠ [] := by
+        intro k hc hr hn hp h
+        have : ({ name := c.name, why := check_state.failed } : lacking) ∈ checks.lacking_checks k := by
+          unfold checks.lacking_checks
+          refine List.mem_append.mpr (Or.inl (List.mem_map.mpr ⟨c, List.mem_filter.mpr ⟨hc, ?_⟩, rfl⟩))
+          exact List.any_eq_true.mpr ⟨r, hr, by simp [hn, hp]⟩
+        rw [h] at this
+        cases this
+      constructor <;> intro i hc hr hn hp <;> by_contra h <;> rw [Bool.not_eq_false] at h
+      · exact some _ hc hr hn hp (person_and_checks_needed.1 i h).2
+      · exact some _ hc hr hn hp (person_and_checks_needed.2 i h).2
   ```
 }
