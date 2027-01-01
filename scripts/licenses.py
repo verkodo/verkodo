@@ -170,8 +170,23 @@ def bundled(folder, without_map):
             fail(f"{script} has no source map: what is in it?")
         for source in json.loads(read(source_map))["sources"]:
             if source and (inside := re.match(r".*/node_modules/(@[^/]+/)?[^/]+", os.path.normpath(script.parent / source))):
-                found.add(Path(inside[0]))
+                found.add(installed(Path(inside[0])))
     return sorted(found)
+
+
+def installed(folder):
+    """The folder of a package. One that comes bundled already names those in it where its maker had them; they are its
+    dependencies, too, so pnpm has installed them elsewhere."""
+    if folder.exists():
+        return folder
+    path = folder.as_posix()
+    name = path.rpartition("/node_modules/")[2]
+    store, pnpm, _ = path.partition("/node_modules/.pnpm/")
+    there = Path(store + pnpm).glob(f"*/node_modules/{name}") if pnpm else ()
+    there = [f for f in there if not f.is_symlink()]
+    if len(there) != 1:
+        fail(f"{folder} is not there, and {len(there)} versions of {name} are installed")
+    return there[0]
 
 
 class Repository:
