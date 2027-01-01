@@ -8,6 +8,10 @@ here; the commits between their tags say what changed.
 
 ## [Unreleased]
 
+## [0.8.0] – 2027-01-01
+
+Norms become Rust for other programs, with tests and a proof, and rules can say why they refuse.
+
 ### Added
 
 - **Rust from norms**: `verkodo rust <files> -o rules.rs` writes the norms as one Rust file without dependencies, which
@@ -16,11 +20,11 @@ here; the commits between their tags say what changed.
   the norm says. Money, decimals and percentages are exact fractions there too, rounded only where the norm rounds, and
   a unit that only names things can hold UUIDs or hashes (`--key`). What is left out is named with the reason. What
   a written file holds of verkodo is under the MIT licence, so it can go into any program. See
-  [Rust from norms](docs/rust.md).
+  [Rust from norms](https://verkodo.dev/rust.html).
 - **Rules that give records and lists**: `[reason.too_few where count(p in postings) < 2, …]`, `[p for p in postings where …]`
   and `posting(owner = …, amount = …)`, so that a check can say why it refuses. Lists may hold values of an enumeration and
   amounts of a unit now, not only records. In the evaluation, in Lean and in Rust alike. See
-  [the language](docs/language.md#enumerations-units-and-records).
+  [the language](https://verkodo.dev/language.html#enumerations-units-and-records).
 - **For programs that build in the crates**: `verkodo-rust` is new; `verkodo-core` has `evaluate_values`, which takes values
   instead of text, `verkodo-lean` has `check` for a Lean file of one's own.
 
@@ -28,6 +32,8 @@ here; the commits between their tags say what changed.
 
 - **A number with a decimal point is no `int`**, also in a computation: `n * 0.5` was taken for a whole number if `n` is
   one, so a rule could be an `int` and have a fraction as its value. It is a `decimal` now, and `int` for it an error.
+- **For programs that build in the crates**: a `match` over `ExprKind` in `verkodo-syntax` needs the new `List`, one over
+  `Ty` in `verkodo-core` the new `Nil`, the type of an empty list.
 - The crates need the kit of kernoid 0.13.
 
 ### Fixed
