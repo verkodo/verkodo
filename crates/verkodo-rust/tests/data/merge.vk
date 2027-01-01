@@ -215,7 +215,7 @@ norm last_word {
   rule holds : bool {
     label en "is the last review of this person that counts"
     default standing.counts(r = r, m = m, l = l)
-      and all(x.at <= r.at for x in l.reviews where x.of == m.proposal.at and x.who == r.who
+      and all(x.at <= r.at for x in l.reviews where x.of == m.proposal.at and x.who == r.who and x.result != verdict.comment
         and standing.counts(r = x, m = m, l = l))
   }
 }
@@ -352,15 +352,16 @@ norm quorum {
     label en "whoever does it is in the group"
     default any(g.who == who for g in p.push_group)
   }
-  rule approving : list review {
-    label en "reviews of others of the group that approve exactly this commit and stand"
-    default [r for r in l.reviews where r.head == onto and r.result == verdict.approve and r.at < now and r.who != who
+  rule verdicts : list review {
+    label en "verdicts of others of the group on exactly this commit that stand"
+    default [r for r in l.reviews where r.head == onto and r.result != verdict.comment and r.at < now and r.who != who
       and any(g.who == r.who for g in p.push_group)
       and not undone.withdrawn(r = r, now = now, l = l) and not undone.key_stolen(r = r, now = now, l = l)]
   }
   rule agreeing : list person {
     label en "people who agree, whoever does it first"
-    default [who, r.who for r in approving where all(r.at <= x.at for x in approving where x.who == r.who)]
+    default [who, r.who for r in verdicts where r.result == verdict.approve
+      and all(x.at <= r.at for x in verdicts where x.who == r.who)]
   }
   rule agreed : int {
     label en "how many people agree"
