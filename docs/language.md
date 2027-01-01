@@ -114,7 +114,8 @@ document ustg {
 
 A source cites the document whose `cite` stands first in it, as whole words (`PAP 2026, MRE4 (§ 19 EStG)` cites the
 plan, not the act in brackets); its link is the `section` with the number of the last § or Art. before the cite, else
-the `url`. Pages show every such source as a link. Once a workspace has documents, `check` warns about every source
+the `url`. Pages show every such source as a link if the address begins with `https://` or
+`http://`, and as text otherwise. Once a workspace has documents, `check` warns about every source
 that cites none, about addresses that are not `https://…`, a `section` without `{n}` and a date not written
 `YYYY-MM-DD`. A document without an address – a book – is fine: its sources stay text.
 

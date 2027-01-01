@@ -48,6 +48,9 @@ Norms become Rust for other programs, with tests and a proof, and rules can say 
   read "Owner ≥ Owner". It is "Owner ▸ Age ≥ Owner ▸ Limit" now, each part a link. What was computed and proved was right.
 - **Pages of a site no longer scroll sideways**: long names under "Builds on" and "Used in" are broken into lines, and so
   are addresses and names of Lean that are wider than a phone.
+- **Only web addresses become links**: the `url` or `section` of a document that is not `https://…` or `http://…` is shown as
+  text on pages, in a PDF and in the hover of editors. `check` warns about it as before, now also about an address with
+  control characters in it, and no longer about `HTTPS://…`.
 - **`(if c then 1 else 0.5)` works in Lean**: the whole number becomes a fraction like the other.
 
 ## [0.7.0] – 2026-12-28

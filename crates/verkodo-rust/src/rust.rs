@@ -202,7 +202,7 @@ impl<'a> Printer<'a> {
     fn doc(&self, sym: usize, indent: &str) -> String {
         let id = &self.a.symbols[sym].id;
         match self.a.label(self.ws, sym, "en") {
-            Some(l) => format!("{indent}/// {} (`{id}`)\n", l.replace('\n', " ")),
+            Some(l) => format!("{indent}/// {} (`{id}`)\n", doc_text(&l)),
             None => format!("{indent}/// `{id}`\n"),
         }
     }
@@ -739,5 +739,30 @@ impl<'a> Printer<'a> {
     fn rule_path(&self, rule: usize, name: String) -> String {
         let norm = self.a.parent(rule).unwrap_or_default();
         self.path(norm, format!("{}::{name}", ident(short(self.a, norm))))
+    }
+}
+
+/// A label as the text of a doc comment: on one line, with the characters escaped that rustdoc would read as a link,
+/// as HTML or as code.
+fn doc_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            c if c.is_control() => out.push(' '),
+            '\\' | '`' | '[' | ']' | '<' | '>' => out.extend(['\\', c]),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::doc_text;
+
+    #[test]
+    fn a_label_is_plain_text_in_a_doc_comment() {
+        assert_eq!(doc_text("Tax (§ 19) – 7 %"), "Tax (§ 19) – 7 %");
+        assert_eq!(doc_text("[a](b:c)\r\n<b> `d` \\"), "\\[a\\](b:c)  \\<b\\> \\`d\\` \\\\");
     }
 }

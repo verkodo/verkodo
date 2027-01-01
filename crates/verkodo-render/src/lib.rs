@@ -12,6 +12,7 @@ use std::io;
 #[cfg(feature = "html")]
 use std::path::{Path, PathBuf};
 
+use verkodo_core::analysis::is_web_address;
 use verkodo_core::proof::{Key, LeanName, Report, Status};
 use verkodo_core::{Analysis, Loc, Sources, SymKind, Target};
 use verkodo_syntax::ast::*;
@@ -813,7 +814,8 @@ impl R<'_> {
                         out += &self.row("cite", &cites.join(&self.f.text(" · ")));
                     }
                     if let Some((u, _)) = &d.url {
-                        out += &self.row("url", &self.f.link(u, u));
+                        let shown = if is_web_address(u) { self.f.link(u, u) } else { self.f.text(u) };
+                        out += &self.row("url", &shown);
                     }
                     if let Some((r, _)) = &d.retrieved {
                         out += &self.row("retrieved", &self.f.text(r));
@@ -1051,3 +1053,98 @@ pub(crate) const KINDS: &[&str] = &[
     "path",
     "document",
 ];
+
+#[cfg(all(test, feature = "html", feature = "typst", feature = "markdown"))]
+mod tests {
+    use super::*;
+
+    /// The same document and its source in every format: the site with its cards, one page, a card, Typst, Markdown.
+    fn outputs(url: &str) -> Vec<(&'static str, String)> {
+        let src = format!(
+            "module m original en\ndocument d {{ label en \"D\" cite \"D\" url \"{url}\" section \"{url}#{{n}}\" }}\n\
+             remark r {{ label en \"R\" source \"§ 1 D\" source \"D\" text en \"x\" }}\n\
+             path p {{ label en \"P\" step d step r }}"
+        );
+        let ws = Sources::from_sources(vec![("m.vk".into(), src)]);
+        let a = verkodo_core::analyze(&ws);
+        assert!(a.diags.iter().all(|d| d.severity == verkodo_syntax::Severity::Warning), "{:?}", a.diags);
+        let (d, r, p) = (a.by_id["m.d"], a.by_id["m.r"], a.by_id["m.p"]);
+        let layout = site::Layout::new(&ws, &a, "en", false);
+        let html = Html { hrefs: layout.hrefs.clone(), card: false };
+        let pages = R { ws: &ws, a: &a, report: None, lang: "en", f: &html };
+        vec![
+            ("article", pages.article(&layout, &layout.modules[0], "t")),
+            ("reading", pages.reading(&layout, p, false, "t")),
+            ("cards", pages.cards_json().replace("\\\"", "\"").replace("\\u003c", "<")),
+            ("index", index_html(&ws, &a, None, "en")),
+            ("path", path_html(&ws, &a, None, p, "en")),
+            ("card", card_html(&ws, &a, None, d, "en") + &card_html(&ws, &a, None, r, "en")),
+            ("typst", path_document(&ws, &a, None, p, "en", false)),
+            ("markdown", symbol_hover(&ws, &a, None, d, "en") + &symbol_hover(&ws, &a, None, r, "en")),
+        ]
+    }
+
+    /// How a link to an address outside begins in each format.
+    fn outside(name: &str) -> &'static str {
+        match name {
+            "typst" => "#link(\"",
+            "markdown" => "](",
+            _ => r#"<a class="ext""#,
+        }
+    }
+
+    #[test]
+    fn an_address_is_a_link_in_every_format() {
+        for url in ["https://example.org/x", "HTTP://example.org/x"] {
+            for (name, out) in outputs(url) {
+                assert!(out.contains(outside(name)), "{name}: {url}\n{out}");
+                assert!(out.contains(&format!("{url}#1")), "{name}: the section of {url}\n{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_no_web_address_is_text_in_every_format() {
+        for url in [
+            "javascript:x()",
+            "JaVaScRiPt:x()",
+            " javascript:x()",
+            "\u{1}javascript:x()",
+            "java\tscript:x()",
+            "java\nscript:x()",
+            "javascript://https://x",
+            "data:text/html,x",
+            "vbscript:x",
+            "//example.org",
+            "ftp://example.org",
+        ] {
+            for (name, out) in outputs(url) {
+                assert!(!out.contains(outside(name)), "{name}: {url:?}\n{out}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_address_does_not_end_its_link_early() {
+        for url in ["https://x>) [y](z:1) (<", "https://x\u{E010}>) [y](z:1)", "https://x) [y](z:1)"] {
+            let (_, out) = outputs(url).pop().unwrap();
+            assert!(!out.contains(">) [y](z:1)"), "{out}");
+            // Every link of the document: an address in angle brackets that nothing in it closes.
+            for (at, _) in out.match_indices("](<") {
+                let link = &out[at + 3..];
+                assert!(link[..link.find('>').unwrap()].contains("z:1"), "{out}");
+            }
+        }
+        let (_, typst) = outputs(r#"https://x\\\") #y(\""#).swap_remove(6);
+        assert!(typst.contains(r#"#link("https://x\\\") #y(\"")["#), "{typst}");
+    }
+
+    #[test]
+    fn text_with_the_mark_of_code_stays_text_in_markdown() {
+        let src = "module m original en\nremark r { label en \"\u{E010}[y](z:1)\" text en \"a \u{E010}[y](z:1)\" }";
+        let ws = Sources::from_sources(vec![("m.vk".into(), src.into())]);
+        let a = verkodo_core::analyze(&ws);
+        let out = symbol_hover(&ws, &a, None, a.by_id["m.r"], "en");
+        assert!(!out.contains("[y](") && out.matches("\\[y\\](z:1)").count() == 2, "{out}");
+    }
+}

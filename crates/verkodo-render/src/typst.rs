@@ -124,7 +124,7 @@ impl Format for Typst {
     }
 
     fn link(&self, text: &str, url: &str) -> String {
-        format!("#link(\"{}\")[{}]", url.replace('\\', "\\\\").replace('"', "\\\""), self.text(text))
+        format!("#link({})[{}]", lit(url), self.text(text))
     }
 
     fn ordered(&self, items: &[String]) -> String {

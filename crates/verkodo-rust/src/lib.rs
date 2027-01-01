@@ -243,4 +243,15 @@ mod tests {
         assert_eq!(axioms(said, "a.rust.y_is"), Some(vec![]));
         assert_eq!(axioms(said, "a.rust.z_is"), None);
     }
+
+    #[test]
+    fn a_label_is_text_in_the_documentation() {
+        let src = r#"module m original en
+            norm n { label en "[N](b:c)" input x : int { label en "<b>x" } rule r : int = x { label en "`R`" } }"#;
+        let ws = Sources::from_sources(vec![("m.vk".into(), src.into())]);
+        let a = verkodo_core::analyze(&ws);
+        let code = write(&ws, &a, &Options { width: Width::I64, keys: vec![], cases: None }).unwrap().code;
+        assert!(code.contains(r"/// \[N\](b:c) (`m.n`)"), "{code}");
+        assert!(!code.contains("/// <b>") && !code.contains("/// `R`"), "{code}");
+    }
 }

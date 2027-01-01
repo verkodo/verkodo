@@ -23,22 +23,30 @@ fn md(s: &str) -> String {
     out
 }
 
-/// Code in backticks, with enough of them for the backticks inside.
-fn tick(s: &str) -> String {
-    let mut fence = String::from("`");
+/// At least `least` backticks, and more than stand together in `s`.
+fn fence(s: &str, least: usize) -> String {
+    let mut fence = "`".repeat(least);
     while s.contains(&fence) {
         fence.push('`');
     }
+    fence
+}
+
+/// Code in backticks, with enough of them for the backticks inside.
+fn tick(s: &str) -> String {
+    let s = &s.replace(RAW, "");
+    let fence = fence(s, 1);
     let pad = if s.starts_with('`') || s.ends_with('`') { " " } else { "" };
     format!("{fence}{pad}{s}{pad}{fence}")
 }
 
-// Inside `code`, pieces come as they are: `text` marks them so that `code` can tell them from markup.
+// Inside `code`, pieces come as they are: `text` marks them so that `code` can tell them from markup. A mark that
+// stands in the text itself is left out.
 const RAW: char = '\u{E010}';
 
 impl Format for Markdown {
     fn text(&self, s: &str) -> String {
-        format!("{RAW}{s}{RAW}")
+        format!("{RAW}{}{RAW}", s.replace(RAW, ""))
     }
 
     fn sym(&self, _sym: usize, _id: &str, text: &str) -> String {
@@ -58,7 +66,7 @@ impl Format for Markdown {
     }
 
     fn code(&self, inner: &str) -> String {
-        tick(&inner.replace(RAW, ""))
+        tick(inner)
     }
 
     fn mono(&self, s: &str) -> String {
@@ -82,7 +90,9 @@ impl Format for Markdown {
     }
 
     fn error(&self, s: &str) -> String {
-        format!("\n```text\n{s}\n```\n")
+        let s = s.replace(RAW, "");
+        let fence = fence(&s, 3);
+        format!("\n{fence}text\n{s}\n{fence}\n")
     }
 
     fn details(&self, summary: &str, body: &str) -> String {
@@ -102,6 +112,8 @@ impl Format for Markdown {
     }
 
     fn link(&self, text: &str, url: &str) -> String {
+        // What would end the address or escape its end is percent-encoded.
+        let url = url.replace(RAW, "").replace('\\', "%5C").replace('<', "%3C").replace('>', "%3E");
         format!("[{}](<{url}>)", self.text(text))
     }
 

@@ -239,8 +239,15 @@ pub fn analyze(ws: &Sources) -> Analysis {
 pub struct Citation {
     pub document: usize,
     pub number: Option<String>,
-    /// The address: the document's `section` with the number, else its `url`.
+    /// The address: the document's `section` with the number, else its `url`. Only a web address ([`is_web_address`]).
     pub url: Option<String>,
+}
+
+/// Whether a text is an address a page may link to: `https://…` or `http://…`, without control characters, which
+/// browsers leave out of an address. Everything else is shown as text.
+pub fn is_web_address(s: &str) -> bool {
+    ["https://", "http://"].iter().any(|p| s.get(..p.len()).is_some_and(|start| start.eq_ignore_ascii_case(p)))
+        && !s.contains(char::is_control)
 }
 
 impl Analysis {
@@ -270,7 +277,8 @@ impl Analysis {
         let url = match (&number, &d.section) {
             (Some(n), Some((pattern, _))) => Some(pattern.replace("{n}", n)),
             _ => d.url.as_ref().map(|(u, _)| u.clone()),
-        };
+        }
+        .filter(|u| is_web_address(u));
         Some(Citation { document, number, url })
     }
 
@@ -290,7 +298,7 @@ impl Analysis {
                     self.warn(file, d.name.span, "a document without `cite` – no source can name it".into());
                 }
                 for (u, span) in d.url.iter().chain(&d.section) {
-                    if !u.starts_with("https://") && !u.starts_with("http://") {
+                    if !is_web_address(u) {
                         self.warn(file, *span, format!("`{u}` is not a web address (https://…)"));
                     }
                 }
@@ -1988,6 +1996,43 @@ remark r {
         assert!(cite("UStGB").is_none(), "whole words only");
         let w = messages(&a, Severity::Warning);
         assert_eq!(w, ["the source `§ 32a EStG` cites no document (add a `cite` to one)"], "{w:?}");
+    }
+
+    #[test]
+    fn only_web_addresses_are_links() {
+        for u in ["https://example.org/a b?c=d#e", "http://example.org", "HTTPS://example.org"] {
+            assert!(is_web_address(u), "{u:?}");
+        }
+        for u in [
+            "",
+            "https:/",
+            "ftp://x",
+            "//example.org",
+            "javascript:alert(1)",
+            "JaVaScRiPt:alert(1)",
+            " javascript:alert(1)",
+            "\u{1}javascript:alert(1)",
+            "java\tscript:alert(1)",
+            "javascript://https://x",
+            "data:text/html,x",
+            "vbscript:x",
+            " https://example.org",
+            "https://example.org/\n",
+            "äöüäöü",
+        ] {
+            assert!(!is_web_address(u), "{u:?}");
+            let src = format!(
+                "module m original en\ndocument d {{ cite \"D\" url \"{u}\" section \"{u}{{n}}\" }}\n\
+                 remark r {{ source \"§ 1 D\" source \"D\" text en \"x\" }}"
+            );
+            let ws = Sources::from_sources(vec![("t.vk".into(), src)]);
+            let a = analyze(&ws);
+            for source in ["§ 1 D", "D"] {
+                assert_eq!(a.citation(&ws, source).unwrap().url, None, "{u:?}");
+            }
+            let w = messages(&a, Severity::Warning);
+            assert_eq!(w.iter().filter(|m| m.contains("is not a web address")).count(), 2, "{u:?}: {w:?}");
+        }
     }
 
     #[test]

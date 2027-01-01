@@ -37,7 +37,7 @@ pub(crate) trait Format {
     /// The source of a declaration: the word "Source" and the source, both plain text.
     /// A source, linked to its address when it cites a document that has one.
     fn source(&self, word: &str, s: &str, url: Option<&str>) -> String;
-    /// A link to an address outside.
+    /// A link to an address outside; the caller has checked that it is a web address.
     fn link(&self, text: &str, url: &str) -> String;
     /// A numbered list of markup items.
     fn ordered(&self, items: &[String]) -> String;
