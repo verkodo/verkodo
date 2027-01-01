@@ -29,8 +29,8 @@ verkodo-web = { path = "crates/verkodo-web", version = "0.7.0" }
 axum = "0.8.9"
 getrandom = "0.4.3"
 http-body-util = "0.1.5"
-kernoid-embed = "0.12.0"
-kernoid-runtime = "0.12.0"
+kernoid-embed = "0.13.3"
+kernoid-runtime = "0.13.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "net", "signal"] }

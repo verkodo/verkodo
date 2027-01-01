@@ -28,6 +28,7 @@ here; the commits between their tags say what changed.
 
 - **A number with a decimal point is no `int`**, also in a computation: `n * 0.5` was taken for a whole number if `n` is
   one, so a rule could be an `int` and have a fraction as its value. It is a `decimal` now, and `int` for it an error.
+- The crates need the kit of kernoid 0.13.
 
 ### Fixed
 
