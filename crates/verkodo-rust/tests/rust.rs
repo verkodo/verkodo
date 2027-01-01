@@ -53,8 +53,8 @@ const USES: (&str, &str) = ("uses.vk", include_str!("data/uses.vk"));
 fn a_rule_about_a_log() {
     let w = written(&[MERGE], Width::I64);
     let cases = w.cases.as_ref().unwrap();
-    // Three changes show only in a merge with everything right but one thing: the search does not find it, Lean does.
-    assert_eq!(cases.changes - cases.noticed, 3, "{:?}", cases.unnoticed);
+    // Some show only in a merge with everything right but one thing.
+    assert_eq!(cases.noticed, cases.changes, "{:?}", cases.unnoticed);
     passes("merge", &w, None);
 }
 

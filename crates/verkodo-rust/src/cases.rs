@@ -3,7 +3,7 @@
 //!
 //! Inputs by chance alone hardly ever meet all conditions of a rule. So the rules are changed a little in many places –
 //! a condition dropped, a comparison moved by one – and cases are looked for that notice each change, starting from
-//! those found so far. The same sources always give the same cases.
+//! those found so far, and from those of the norms a norm uses. The same sources always give the same cases.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
@@ -18,22 +18,28 @@ use verkodo_syntax::Span;
 use verkodo_syntax::ast::{BinOp, Element, Expr, ExprKind, Item, MemberKind, RowKey, UnOp};
 
 use crate::Cases;
-use crate::ir::{Kind, Program, fields, is_large, short, values};
+use crate::ir::{Ex, Kind, Program, Rows, fields, is_large, short, values};
 use crate::lean::reachable;
 use crate::rust::{Printer, camel, fraction, ident, module};
 
-/// So many candidates in a row without anything new end the search for a norm.
-const PATIENCE: usize = 1500;
+/// So many candidates in a row without anything new end the search for a norm, unless they cost little.
+const PATIENCE: usize = 5000;
 /// At most so many candidates for a norm.
-const TRIES: usize = 12_000;
+const TRIES: usize = 30_000;
 /// About so many expressions are computed for a norm: the more rules and changes, the fewer candidates are tried.
 const WORK: usize = 40_000_000;
+/// Candidates without anything new go on beyond `PATIENCE` up to about so many expressions.
+const CHEAP: usize = WORK / 40;
 /// Cases kept only because their results are new, beyond those that notice a change.
 const EXTRA: usize = 24;
 
 type Inputs = BTreeMap<String, Json>;
 /// Of a norm: its cases, the changes they notice, and those they do not.
 type Outcome = (Found, Vec<Change>, Vec<Change>);
+/// Values for some places of a case, each place as the names that lead there.
+type Given = Vec<(Vec<String>, Json)>;
+/// The inputs of a norm that another one hands on from its own, each with the place it comes from.
+type Handed = Vec<(String, Vec<String>)>;
 /// A norm, and the changes to look for cases for.
 type Job = (usize, Vec<Change>);
 
@@ -65,19 +71,30 @@ pub fn write(ws: &Sources, a: &Analysis, program: &Program, printer: &Printer) -
         noticed.extend(yes);
         open.extend(no);
     }
-    // … then what no case noticed there, with the norms that use the rule.
-    let jobs = norms
-        .iter()
-        .map(|&n| {
-            let used = reachable(program, rules_of(n));
-            let left = open.iter().filter(|c| a.parent(c.rule) != Some(n) && used.contains(&c.rule));
-            (n, left.cloned().collect::<Vec<_>>())
-        })
-        .filter(|(_, left)| !left.is_empty())
-        .collect();
-    for (n, (cases, yes, _)) in run_all(ws, jobs, &search, 0) {
-        found.entry(n).or_default().extend(cases);
-        noticed.extend(yes);
+    // … then what no case noticed there: first with the norm itself once more, if it uses others, whose cases are known
+    // now; and what is left after that with every norm that uses the rule.
+    for users in [false, true] {
+        let given: BTreeMap<usize, Vec<Vec<Given>>> =
+            norms.iter().map(|&n| (n, given_by_others(a, program, n, &found))).collect();
+        let done: BTreeSet<&str> = noticed.iter().map(|c| c.what.as_str()).collect();
+        let jobs = norms
+            .iter()
+            .map(|&n| {
+                let used = reachable(program, rules_of(n));
+                let wanted = |c: &&Change| match a.parent(c.rule) == Some(n) {
+                    true => !users && !given[&n].is_empty(),
+                    false => users && used.contains(&c.rule),
+                };
+                let left = open.iter().filter(|c| !done.contains(c.what.as_str())).filter(wanted);
+                (n, left.cloned().collect::<Vec<_>>())
+            })
+            .filter(|(_, left)| !left.is_empty())
+            .collect();
+        let search = |n: usize| Search { given: given[&n].clone(), ..search(n) };
+        for (n, (cases, yes, _)) in run_all(ws, jobs, &search, 0) {
+            found.entry(n).or_default().extend(cases);
+            noticed.extend(yes);
+        }
     }
     // The same constant may have been tried with several norms.
     let noticed: BTreeSet<String> = noticed.into_iter().map(|c| c.what).collect();
@@ -89,6 +106,44 @@ pub fn write(ws: &Sources, a: &Analysis, program: &Program, printer: &Printer) -
     (out.changes, out.noticed) = (noticed.len() + open.len(), noticed.len());
     out.unnoticed = open.into_iter().collect();
     out
+}
+
+/// What the cases of the norms a norm uses say about its own inputs: for each use, and there for yes and no apart, the
+/// values of the inputs that are handed on, of each case. A merge that is right as far as its reviews go is hardly found
+/// by chance, but the norm about the reviews has one among its cases.
+fn given_by_others(a: &Analysis, program: &Program, norm: usize, found: &BTreeMap<usize, Found>) -> Vec<Vec<Given>> {
+    fn place(a: &Analysis, e: &Ex) -> Option<Vec<String>> {
+        match &e.kind {
+            Kind::Input(i) => Some(vec![short(a, *i).to_string()]),
+            Kind::Field(of, f) => {
+                let mut all = place(a, of)?;
+                all.push(short(a, *f).to_string());
+                Some(all)
+            }
+            _ => None,
+        }
+    }
+    let mut uses: BTreeSet<(usize, usize, Handed)> = BTreeSet::new();
+    for r in program.rules.iter().filter(|r| r.norm == norm) {
+        r.body.visit(&mut |e| {
+            if let Kind::Apply(s, args) = &e.kind
+                && let Some(of) = program.rule(*s).map(|r| r.norm)
+            {
+                let handed = args.iter().filter_map(|(i, x)| Some((short(a, *i).to_string(), place(a, x)?)));
+                uses.insert((of, *s, handed.collect()));
+            }
+        });
+    }
+    let mut out: BTreeMap<_, Vec<Given>> = BTreeMap::new();
+    for (of, s, handed) in uses.into_iter().filter(|(_, _, handed)| !handed.is_empty()) {
+        let at = program.rules.iter().filter(|r| r.norm == of && !r.constant).position(|r| r.sym == s);
+        for (case, results) in found.get(&of).into_iter().flatten() {
+            let given = handed.iter().map(|(i, to)| (to.clone(), case[i].clone())).collect();
+            let side = at.and_then(|n| side(&results[n]));
+            out.entry((s, handed.clone(), side)).or_default().push(given);
+        }
+    }
+    out.into_values().collect()
 }
 
 /// How many expressions a rule computes when the other rules of its norm are known; those of other norms are not.
@@ -173,6 +228,10 @@ struct Search<'a> {
     fractions: Vec<String>,
     days: Vec<i64>,
     random: u64,
+    /// The inputs and fields the rules look at.
+    read: HashSet<usize>,
+    /// What the cases of other norms say about the inputs, see `given_by_others`.
+    given: Vec<Vec<Given>>,
 }
 
 type Found = Vec<(Inputs, Vec<Value>)>;
@@ -183,8 +242,10 @@ impl<'a> Search<'a> {
         let mut days = BTreeSet::new();
         let mut fractions: BTreeSet<String> = ["0", "1", "-1", "0.5", "33.33", "1000.01"].map(String::from).into();
         let used = reachable(program, rules.iter().copied());
+        let mut read = HashSet::new();
         for r in program.rules.iter().filter(|r| used.contains(&r.sym)) {
             r.body.visit(&mut |e| {
+                read.extend(looked_at(e));
                 if let Kind::Fraction(n, _) = &e.kind {
                     fractions.extend(near(*n));
                 }
@@ -216,6 +277,8 @@ impl<'a> Search<'a> {
             fractions: fractions.into_iter().collect(),
             days: days.into_iter().collect(),
             random: random | 1,
+            read,
+            given: Vec::new(),
         }
     }
 
@@ -245,12 +308,16 @@ impl<'a> Search<'a> {
         let mut pool: Vec<Inputs> = Vec::new();
         let mut found = Found::new();
         let mut known: HashSet<String> = HashSet::new();
+        // The cases in the pool by what each rule says there, yes or no: one of the two is mostly rare.
+        let mut sides: BTreeMap<(usize, bool), Vec<usize>> = BTreeMap::new();
         let (mut extra, mut idle, mut work) = (0, 0, 0);
         let mut memo = HashMap::new();
         let costs: HashMap<usize, usize> = self.rules.iter().map(|&s| (s, cost(self.program, s, &mut memo))).collect();
         let all: usize = costs.values().sum();
         for n in 0..TRIES {
-            if idle > PATIENCE || work > WORK || (open.is_empty() && idle > PATIENCE / 10) {
+            let no_hope = idle > PATIENCE && idle * (work / (n + 1)) > CHEAP;
+            let enough = open.is_empty() && (extra >= most || idle > PATIENCE / 30);
+            if no_hope || enough || work > WORK {
                 break;
             }
             idle += 1;
@@ -258,12 +325,26 @@ impl<'a> Search<'a> {
             let mut case = if n < 40 || self.below(12) == 0 {
                 let inputs = self.inputs.clone();
                 inputs.into_iter().map(|(name, t)| (name, self.make(t))).collect::<Inputs>()
+            } else if !sides.is_empty() && self.below(2) == 0 {
+                // What shows only where nearly everything is right is found from a case where it is.
+                let n = self.below(sides.len());
+                let all = sides.values().nth(n).map_or(&[][..], |x| x);
+                pool[all[self.below(all.len())]].clone()
             } else {
                 // Later cases are closer to what is still missing.
                 let at = pool.len() - 1 - self.below(pool.len()).min(self.below(pool.len()));
                 pool[at].clone()
             };
-            for _ in 0..1 + self.below(4) {
+            let mut changes = 1 + self.below(4);
+            if !self.given.is_empty() && self.below(4) == 0 {
+                changes -= 1;
+                let of = self.below(self.given.len());
+                let n = self.below(self.given[of].len());
+                for (to, v) in &self.given[of][n] {
+                    put(&mut case, to, v);
+                }
+            }
+            for _ in 0..changes {
                 self.change(&mut case);
             }
             let given: HashMap<usize, Value> = (self.printer.inputs(self.norm).into_iter())
@@ -300,8 +381,13 @@ impl<'a> Search<'a> {
             let notices = open.len() < before;
             if new || notices {
                 idle = 0;
-                pool.push(case.clone());
-            } else if pool.is_empty() {
+            }
+            if new || notices || pool.is_empty() {
+                for (n, v) in results.iter().enumerate() {
+                    if let Some(side) = side(v) {
+                        sides.entry((n, side)).or_default().push(pool.len());
+                    }
+                }
                 pool.push(case.clone());
             }
             if notices || (new && extra < most) {
@@ -352,7 +438,8 @@ impl<'a> Search<'a> {
         for (name, t) in &inputs {
             self.collect(&case[name], *t, &mut there);
         }
-        let n = self.below(inputs.len());
+        let all = self.printer.inputs(self.norm);
+        let n = self.one_read(&all);
         if let Some((name, t)) = inputs.get(n)
             && let Some(v) = case.get_mut(name)
         {
@@ -363,6 +450,7 @@ impl<'a> Search<'a> {
     fn collect(&self, v: &Json, t: Ty, out: &mut HashMap<Ty, Vec<Json>>) {
         match (t, v) {
             (Ty::Record(r), Json::Object(o)) => {
+                out.entry(t).or_default().push(v.clone());
                 for f in fields(self.a, r) {
                     if let Some(x) = o.get(short(self.a, f)) {
                         self.collect(x, self.printer.ty_of(f), out);
@@ -374,6 +462,12 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// One of some inputs or fields, mostly one the rules look at.
+    fn one_read(&mut self, all: &[usize]) -> usize {
+        let read: Vec<usize> = (0..all.len()).filter(|&n| self.read.contains(&all[n])).collect();
+        if read.is_empty() || self.below(8) == 0 { self.below(all.len()) } else { read[self.below(read.len())] }
+    }
+
     fn change_at(&mut self, v: &mut Json, t: Ty, there: &HashMap<Ty, Vec<Json>>) {
         match (t, v) {
             (Ty::Record(r), Json::Object(o)) => {
@@ -381,17 +475,15 @@ impl<'a> Search<'a> {
                 if all.is_empty() {
                     return;
                 }
-                let f = all[self.below(all.len())];
+                let f = all[self.one_read(&all)];
                 if let Some(x) = o.get_mut(short(self.a, f)) {
                     self.change_at(x, self.printer.ty_of(f), there);
                 }
             }
             (Ty::List(r), Json::Array(xs)) => match self.below(6) {
-                0 => xs.push(self.make(self.a.element(r))),
-                1 if !xs.is_empty() => {
-                    let mut copy = xs[self.below(xs.len())].clone();
-                    self.change_at(&mut copy, self.a.element(r), there);
-                    xs.push(copy);
+                0 | 1 => {
+                    let new = self.another(self.a.element(r), there);
+                    xs.push(new);
                 }
                 2 if !xs.is_empty() => {
                     let n = self.below(xs.len());
@@ -401,8 +493,16 @@ impl<'a> Search<'a> {
                     let n = self.below(xs.len());
                     self.change_at(&mut xs[n], self.a.element(r), there);
                 }
-                _ => xs.push(self.make(self.a.element(r))),
+                _ => {
+                    let new = self.another(self.a.element(r), there);
+                    xs.push(new);
+                }
             },
+            (Ty::Int, Json::String(n)) if self.below(4) == 0 => {
+                // What comes before or after, or is one too few, is next to it.
+                let by = if self.below(2) == 0 { 1 } else { -1 };
+                *n = n.parse::<i128>().map_or(0, |n| n.saturating_add(by)).to_string();
+            }
             (_, v) => {
                 let same = there.get(&t).map_or(&[][..], |x| x);
                 *v = if !same.is_empty() && self.below(2) == 0 {
@@ -410,6 +510,33 @@ impl<'a> Search<'a> {
                 } else {
                     self.make(t)
                 };
+            }
+        }
+    }
+
+    /// A new element of a list: often one that stands elsewhere in the case with one thing or two changed, since
+    /// what a rule looks up mostly differs in little from what it compares it with.
+    fn another(&mut self, t: Ty, there: &HashMap<Ty, Vec<Json>>) -> Json {
+        match there.get(&t) {
+            Some(same) if matches!(t, Ty::Record(_)) && self.below(3) > 0 => {
+                let mut copy = same[self.below(same.len())].clone();
+                for _ in 0..1 + self.below(2) {
+                    self.change_at(&mut copy, t, there);
+                }
+                copy
+            }
+            _ => {
+                let mut new = self.make(t);
+                if let (Ty::Record(r), Json::Object(o)) = (t, &mut new) {
+                    for f in fields(self.a, r) {
+                        if let (Some(v), Some(same)) = (o.get_mut(short(self.a, f)), there.get(&self.printer.ty_of(f)))
+                            && self.below(2) == 0
+                        {
+                            *v = same[self.below(same.len())].clone();
+                        }
+                    }
+                }
+                new
             }
         }
     }
@@ -540,6 +667,35 @@ fn near(n: Rat) -> Vec<String> {
             format!("{sign}{}.{:0width$}", n / one.unsigned_abs(), n % one.unsigned_abs(), width = digits as usize)
         })
         .collect()
+}
+
+/// The input or the fields an expression looks at itself, not those in it.
+fn looked_at(e: &Ex) -> Vec<usize> {
+    let rows = |r: &Rows| r.key.iter().map(|j| j.field).chain(r.distinct.iter().copied()).collect::<Vec<_>>();
+    match &e.kind {
+        Kind::Input(s) | Kind::Field(_, s) => vec![*s],
+        Kind::Any(r, _) | Kind::All(r, _) | Kind::Count(r, _) | Kind::Sum(r, ..) => rows(r),
+        Kind::List(parts) => parts.iter().filter_map(|p| p.over.as_ref()).flat_map(rows).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Puts a value at a place of a case.
+fn put(case: &mut Inputs, to: &[String], v: &Json) {
+    let Some((input, fields)) = to.split_first() else { return };
+    let at = fields.iter().try_fold(case.get_mut(input), |at, f| at.map(|x| x.get_mut(f)));
+    if let Some(Some(at)) = at {
+        *at = v.clone();
+    }
+}
+
+/// What a rule says, as yes or no: a list whether there is anything in it.
+fn side(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::List(xs) => Some(!xs.is_empty()),
+        _ => None,
+    }
 }
 
 /// Puts a change into the sources, or takes it out again.
